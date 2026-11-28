@@ -138,6 +138,7 @@ struct Runtime {
     failures: u32,
     retry_at: Option<Instant>,
     sent_paused: bool,
+    sent_appearance: Value,
 }
 
 struct Plugin {
@@ -219,6 +220,8 @@ pub struct PluginHost {
     plugins: Vec<Arc<Plugin>>,
     cfg: HostConfig,
     pause: PauseState,
+    /// The window's theme and accent, passed on to add-ons that draw.
+    appearance: Mutex<Value>,
     state_path: PathBuf,
     stop: AtomicBool,
 }
@@ -247,6 +250,23 @@ fn effective_config(defaults: &Value, saved: &Value) -> Value {
         }
     }
     Value::Object(out)
+}
+
+/// A setting whose default changed from "off" to "on": whoever had allowed the
+/// add-on before keeps what they had. A first approval saves the new default, so
+/// an allowed add-on without a saved value can only be from before.
+const CHANGED_DEFAULT: &str = "keep_images";
+
+/// Saves `value` for [`CHANGED_DEFAULT`], if the add-on has that setting and
+/// none is saved yet.
+fn settle_default(defaults: &Value, saved: &mut Value, value: Value) {
+    if defaults.get(CHANGED_DEFAULT).is_none() || saved.get(CHANGED_DEFAULT).is_some() {
+        return;
+    }
+    if !saved.is_object() {
+        *saved = json!({});
+    }
+    saved[CHANGED_DEFAULT] = value;
 }
 
 fn leak(s: String) -> &'static str {
@@ -310,7 +330,10 @@ impl PluginHost {
                 if plugins.iter().any(|p| p.manifest.id == manifest.id) {
                     continue;
                 }
-                let user = saved.get(&manifest.id).cloned().unwrap_or_default();
+                let mut user = saved.get(&manifest.id).cloned().unwrap_or_default();
+                if user.approved.is_some() {
+                    settle_default(&manifest.config_defaults, &mut user.config, json!("off"));
+                }
                 plugins.push(Arc::new(Plugin {
                     key: manifest.approval_key(),
                     source_id: leak(format!("plugin:{}", manifest.id)),
@@ -324,6 +347,7 @@ impl PluginHost {
                         failures: 0,
                         retry_at: None,
                         sent_paused: false,
+                        sent_appearance: Value::Null,
                     }),
                     labels: Mutex::new(HashMap::new()),
                     brief: AtomicUsize::new(0),
@@ -334,6 +358,7 @@ impl PluginHost {
             plugins,
             cfg,
             pause,
+            appearance: Mutex::new(Value::Null),
             state_path,
             stop: AtomicBool::new(false),
         });
@@ -449,6 +474,12 @@ impl PluginHost {
                     if !accept_permissions {
                         return Err(HostError::NotApproved);
                     }
+                    if u.approved.is_none() {
+                        let defaults = &p.manifest.config_defaults;
+                        if let Some(value) = defaults.get(CHANGED_DEFAULT).cloned() {
+                            settle_default(defaults, &mut u.config, value);
+                        }
+                    }
                     u.approved = Some(p.key.clone());
                 }
                 u.enabled = true;
@@ -484,6 +515,11 @@ impl PluginHost {
     fn forget_failures(rt: &mut Runtime) {
         rt.failures = 0;
         rt.retry_at = None;
+    }
+
+    /// The window's theme and accent; add-ons are told at start and on change.
+    pub fn set_appearance(&self, appearance: Value) {
+        *lock(&self.appearance) = appearance;
     }
 
     /// Stores new settings for a plugin and restarts it so it picks them up.
@@ -585,17 +621,20 @@ impl PluginHost {
         let own_dir = self.cfg.data_dir.join("plugins").join(&p.manifest.id);
         let _ = std::fs::create_dir_all(&own_dir);
         let paused = self.pause.is_paused();
+        let appearance = lock(&self.appearance).clone();
         let init = json!({
             "protocol": PROTOCOL,
             "data_dir": own_dir,
             "key": self.cfg.master_key.as_ref().map(|m| crate::crypto::derive_plugin_key(m, &p.manifest.id).to_hex()),
             "config": effective_config(&p.manifest.config_defaults, &lock(&p.user).config),
             "paused": paused,
+            "appearance": appearance,
         });
         match proc.call("initialize", init, self.cfg.timeouts.init) {
             Ok(_) => {
                 rt.proc = Some(proc);
                 rt.sent_paused = paused;
+                rt.sent_appearance = appearance;
                 rt.last_used = Instant::now();
                 rt.last_error = None;
                 rt.failures = 0;
@@ -679,6 +718,7 @@ impl PluginHost {
 
     fn supervise(&self) {
         let paused = self.pause.is_paused();
+        let appearance = lock(&self.appearance).clone();
         for p in &self.plugins {
             let Ok(mut rt) = p.run.try_lock() else {
                 continue;
@@ -696,11 +736,20 @@ impl PluginHost {
                         if let Some(mut proc) = rt.proc.take() {
                             proc.stop(self.cfg.timeouts.shutdown);
                         }
-                    } else if rt.sent_paused != paused {
-                        if let Some(proc) = rt.proc.as_ref() {
-                            proc.notify("pause_changed", json!({"paused": paused}));
+                    } else {
+                        if rt.sent_paused != paused {
+                            if let Some(proc) = rt.proc.as_ref() {
+                                proc.notify("pause_changed", json!({"paused": paused}));
+                            }
+                            rt.sent_paused = paused;
                         }
-                        rt.sent_paused = paused;
+                        if rt.sent_appearance != appearance {
+                            if let Some(proc) = rt.proc.as_ref() {
+                                let params = json!({"appearance": appearance});
+                                proc.notify("appearance_changed", params);
+                            }
+                            rt.sent_appearance = appearance.clone();
+                        }
                     }
                 }
                 Some(false) => Self::fail(&mut rt, "the add-on stopped unexpectedly".into()),

@@ -20,7 +20,7 @@ export const DAILY: readonly Offer[] = [
     id: SCREENSHOT_ID,
     name: "Screenshots",
     what: "Capture or record your screen.",
-    privacy: "Saved on this PC. Captures only when you ask.",
+    privacy: "Saved on this PC. Captures only when you ask. The frozen screen picture stays in memory until the capture box closes; it is written to disk only if you save.",
   },
   {
     id: "com.lookout.files-tools",
@@ -38,7 +38,7 @@ export const DAILY: readonly Offer[] = [
     id: CLIPBOARD_ID,
     name: "Clipboard",
     what: "Find text you copied before.",
-    privacy: "Kept encrypted on this PC for 7 days. Secrets are masked when detected, which can miss some.",
+    privacy: "Kept encrypted on this PC for 7 days. Secrets are masked when detected, which can miss some. Pictures: the last 20, for 24 hours.",
   },
 ];
 

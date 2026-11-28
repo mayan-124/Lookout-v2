@@ -4,7 +4,7 @@
   import { invoke } from "@tauri-apps/api/core";
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import Privacy from "./Privacy.svelte";
-  import Disk from "./Disk.svelte";
+  import Disk, { type DiskHead } from "./Disk.svelte";
   import { flip } from "svelte/animate";
   import { fade, fly } from "svelte/transition";
   import PreviewPanel from "./Preview.svelte";
@@ -14,7 +14,8 @@
   import Help from "./Help.svelte";
   import Row from "./Row.svelte";
   import Icon, { type Ico } from "./Icon.svelte";
-  import { ageLabel, changesList, changesPins, hidesBar, isQuiet, rowKeys, verbOf } from "./rows";
+  import { ageLabel, changesList, changesPins, hidesBar, isQuiet, mainAction, noticed, rowButtons, rowKeys, shiftAction, verbOf } from "./rows";
+  import Back from "./Back.svelte";
   import { isClipRow, isFileRow, movedEnough } from "./dragout";
   import { iconLoader, iconTarget, rowWatcher } from "./appicons";
   import { keepsPage, keepsSearch } from "./lastsearch";
@@ -70,8 +71,7 @@
   type Card =
     | { phase: "rename"; id: string; name: string; pattern: string }
     | { phase: "confirm"; prepared: Prepared; presented: boolean; busy: boolean; error: string }
-    // `hides`: Enter closes the card and puts the bar away.
-    | { phase: "result"; ok: boolean; message: string; undoable: boolean; hides?: boolean };
+    | { phase: "result"; ok: boolean; message: string; undoable: boolean };
   interface Shown {
     id: number;
     hidden_secs: number | null;
@@ -432,6 +432,26 @@
     if (error) notice = error;
     input?.focus();
   }
+  // The lists that are screens of their own (help, clips, captures, notes).
+  const listScreen = $derived(
+    !panel && !disk && !card && (isHelpQuery(query) || typedSection(query) >= 2 || /^\s*notes(\s|$)/i.test(query)),
+  );
+  // What the Disk view puts in the search row: its title and the path under it.
+  let diskHead = $state.raw<DiskHead>({ title: "Disk analyzer", trail: [] });
+  let diskView: ReturnType<typeof Disk> | undefined = $state();
+  /** The one Back arrow: what it does on this screen, or null on Home. */
+  const back = $derived.by<{ go: () => void; title?: string } | null>(() => {
+    if (card) return null;
+    if (showSetup) return setup! > 1 ? { go: () => setupView?.back(), title: "Back" } : null;
+    if (disk) return { go: () => diskView?.back() };
+    if (panel) return { go: leavePanel };
+    return listScreen ? { go: goHome } : null;
+  });
+  function goHome() {
+    query = "";
+    run("");
+    tick().then(() => input?.focus());
+  }
   function gotoSection(n: number) {
     if (card) return;
     if (panel) {
@@ -477,12 +497,7 @@
     pending = { generation, find, missing };
   }
   let settingsStart: "general" | "appearance" | "privacy" = $state("general");
-  // Settings opened by typing a command: one Esc then hides the bar.
-  let settingsTyped = $state(false);
-  // Set only while that Esc asks Settings to close.
-  let hideOnClose = false;
   function openSettings(start: typeof settingsStart) {
-    settingsTyped = false;
     disk = false;
     earlier = null;
     settingsStart = start;
@@ -595,10 +610,7 @@
   // Leaving Home drops the list; leaving Settings, the page it was asked for.
   $effect(() => {
     if (!home) earlier = null;
-    if (!panel) {
-      settingsStart = "general";
-      settingsTyped = false;
-    }
+    if (!panel) settingsStart = "general";
   });
   function remember(text: string) {
     if (text === savedSearch || !worthRemembering(text)) return;
@@ -608,6 +620,10 @@
   // Which action Enter starts for a result. The backend decides what is allowed;
   // this only names the action.
   const defaultAction = (i: Item | undefined): string | null => {
+    const own = ownAction(i);
+    return i && own ? mainAction(i, own, ui.paste_on_click) : own;
+  };
+  const ownAction = (i: Item | undefined): string | null => {
     if (!i) return null;
     if (i.source === "action") return "action";
     const plugin = i.metadata?.default_action;
@@ -708,11 +724,9 @@
     loadPinned();
     refreshStatus();
     loadHotkey();
+    // Home again, with its lists fresh.
+    run("");
     tick().then(() => input?.focus());
-    if (hideOnClose) {
-      cleared = true;
-      hideBar();
-    }
   }
 
   /** A query shortcut and a space: the longer text takes the box. Nothing is run. */
@@ -881,9 +895,7 @@
     if (!item || !action || card) return;
     const suggested = actionOf(item);
     if (suggested) {
-      const typed = query.trim() !== "";
       runAction(suggested);
-      if (typed && panel) settingsTyped = true;
       return;
     }
     // The words that found a window come from its title: they are not kept.
@@ -922,7 +934,7 @@
       skip = [];
       run(query);
     }
-    if (!done.was_undo && hidesBar(done.action_id, done.message, ui.hide_after_copy)) {
+    if (!done.was_undo && hidesBar(done.action_id, ui.hide_after_copy)) {
       card = null;
       cleared = true;
       hideBar();
@@ -931,8 +943,17 @@
       return;
     }
     if (!done.was_undo && isQuiet(done.action_id)) return;
-    const hides = !done.was_undo && verbOf(done.action_id) === "rename_files";
-    card = { phase: "result", ok: true, message: done.message, undoable: done.undoable, hides };
+    // The notice window says it, with Undo where there is one.
+    if (!done.was_undo && noticed(done.action_id, done.undoable)) {
+      card = null;
+      if (verbOf(done.action_id) === "rename_files") {
+        cleared = true;
+        hideBar();
+      }
+      tick().then(() => input?.focus());
+      return;
+    }
+    card = { phase: "result", ok: true, message: done.message, undoable: done.undoable };
   }
 
   async function confirm(e: Event) {
@@ -1059,6 +1080,13 @@
       await invoke("bar_painted", { id: event.payload.id });
     });
     const unlistenResults = listen<Update>("query-results", (e) => onUpdate(e.payload));
+    // The notice window's Undo button, pressed with the bar open or closed.
+    const unlistenUndone = listen("undone", () => {
+      loadLists();
+      if (query.trim() !== "" && !panel && !disk) run(query);
+      else if (!panel && !disk) loadHome();
+    });
+    const unlistenAsk = listen("undo-requested", () => startUndo());
     // Only report ready once the listeners exist, so no show event is lost.
     Promise.all([unlistenShown, unlistenResults]).then(() => invoke("frontend_ready"));
     // The status refresh runs only while the window is visible: no timer at all when hidden.
@@ -1078,6 +1106,8 @@
       document.removeEventListener("visibilitychange", syncPoll);
       unlistenShown.then((f) => f());
       unlistenResults.then((f) => f());
+      unlistenUndone.then((f) => f());
+      unlistenAsk.then((f) => f());
     };
   });
 
@@ -1174,10 +1204,8 @@
     if (panel) {
       if (e.key === "Escape") {
         e.preventDefault();
-        // A question on the page is answered first: then nothing is hidden.
-        hideOnClose = settingsTyped;
+        // A question on the page is answered first.
         leavePanel();
-        hideOnClose = false;
       }
       return;
     }
@@ -1190,13 +1218,6 @@
       if (e.key === "Escape") {
         e.preventDefault();
         dismissCard();
-      } else if (e.key === "Enter" && card.phase === "result" && card.hides) {
-        // A focused button (Undo, Close) keeps its own Enter.
-        if (e.repeat || e.target instanceof HTMLButtonElement) return;
-        e.preventDefault();
-        dismissCard();
-        cleared = true;
-        hideBar();
       }
       return;
     }
@@ -1267,6 +1288,11 @@
       case "Escape":
         e.preventDefault();
         remember(query);
+        // From a list of its own (clips, notes, help), one step back first.
+        if (listScreen) {
+          goHome();
+          break;
+        }
         if (pinned && query !== "") {
           // A pinned window stays: the first Esc clears the query, the next hides it.
           query = "";
@@ -1494,6 +1520,7 @@
     answer_copy: "Copy",
     note_save: "Save",
     note_copy: "Copy",
+    note_paste: "Paste",
     note_delete: "Delete",
     clear_history: "Delete",
   };
@@ -1585,7 +1612,8 @@
       if (r) run = () => openMenu(rowMenu(row.item), r.left + 48, r.bottom - 8);
     } else if (e.key === "Enter" && e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
       // A focused button that is not a Home row keeps its own Enter.
-      const action = home || !(e.target instanceof HTMLButtonElement) ? keys.paste : undefined;
+      const other = shiftAction(keys, defaultAction(row.item))?.action;
+      const action = home || !(e.target instanceof HTMLButtonElement) ? other : undefined;
       if (action) run = () => doAction(action, row.item);
     } else if (ctrl && letter === "c" && e.shiftKey) {
       const action = keys.copyFile;
@@ -1631,6 +1659,7 @@
     add(keys.openFolder, "Open folder");
     add(keys.copy?.action, keys.copy?.label ?? "");
     add(keys.paste, "Paste");
+    add(keys.plain, "Paste as plain text");
     add(keys.copyFile, "Copy file");
     add(keys.pin?.action, keys.pin?.label ?? "");
     add(keys.reveal, "Show in folder");
@@ -1643,6 +1672,22 @@
     if (keys.remove?.action !== keys.pin?.action) add(keys.remove?.action, keys.remove?.label ?? "");
     if (!home && ui.show.quick_keys && canKey(i)) entries.push({ label: "Set quick key", run: () => startKey(i) });
     return entries;
+  }
+  /** A clip row's "..." button. */
+  function clipMenu(i: Item, button: Element) {
+    const keys = rowKeys(i);
+    const entry = (label: string, action: string | undefined): Entry[] =>
+      action ? [{ label, run: () => doAction(action, i) }] : [];
+    const r = button.getBoundingClientRect();
+    openMenu(
+      [
+        ...entry("Delete", keys.remove?.action),
+        ...entry("Paste as plain text", keys.plain),
+        { label: status?.paused ? "Resume history" : "Pause history", run: togglePause },
+      ],
+      r.right - 180,
+      r.bottom + 2,
+    );
   }
   const searchMenu = (text: string): Entry[] => [
     { label: "Search", run: () => setInput(text) },
@@ -1818,7 +1863,6 @@
   }
   $effect(fitScreen);
 
-  const cardHides = $derived.by(() => card?.phase === "result" && !!card.hides);
   const hints = $derived(
     footerHints(view, {
       mode: ui.mode,
@@ -1827,8 +1871,8 @@
       picked: !!homeCur,
       path: PATHLIKE.test(query),
       clears: pinned && query !== "",
-      paste: !!cur && !!rowKeys(cur).paste && verbOf(defaultAction(cur) ?? "") === "copy_clip",
-      hides: view === "settings" ? settingsTyped : cardHides,
+      shift: cur ? shiftAction(rowKeys(cur), defaultAction(cur))?.label : null,
+      back: listScreen,
     }),
   );
 
@@ -1924,8 +1968,26 @@
   <div class="col" class:wide={disk} bind:this={colEl}>
     <div class="head">
     <div class="searchrow glass" data-tauri-drag-region>
-      <Orb mode={orbMode} active={visible && !look.reduced} />
-      <div class="searchbox">
+      {#if back}
+        <Back onback={back.go} title={back.title} />
+      {:else}
+        <Orb mode={orbMode} active={visible && !look.reduced} />
+      {/if}
+      {#if disk || panel}
+        <!-- Disk and Settings have no search: their title stands here. -->
+        <div class="screen" data-tauri-drag-region>
+          <h1>{panel ? "Settings" : diskHead.title}</h1>
+          {#if disk && !panel && diskHead.trail.length}
+            <nav class="path" aria-label="Folder path">
+              {#each diskHead.trail as c, i}
+                {#if i > 0}<span aria-hidden="true">›</span>{/if}
+                {#if c.go}<button type="button" onclick={c.go}>{c.name}</button>{:else}<span class="here">{c.name}</span>{/if}
+              {/each}
+            </nav>
+          {/if}
+        </div>
+      {/if}
+      <div class="searchbox" hidden={disk || panel}>
       {#if ghost}
         <span class="ghost" aria-hidden="true"><span class="typed">{query}</span>{ghost}</span>
       {/if}
@@ -1950,9 +2012,7 @@
         }}
         class="search"
         type="text"
-        placeholder={panel ? "Settings" : "Search files and apps, or type help"}
-        readonly={panel}
-        tabindex={panel ? -1 : 0}
+        placeholder="Search files and apps, or type help"
         autocomplete="off"
         spellcheck="false"
         role="combobox"
@@ -2023,7 +2083,17 @@
       {#if showSetup}
         <!-- drawn above -->
       {:else if disk}
-        <div class="page glass diskpage"><Disk onclose={closeDisk} /></div>
+        <div class="page glass diskpage">
+          <Disk
+            bind:this={diskView}
+            bind:head={diskHead}
+            onclose={closeDisk}
+            onhide={() => {
+              cleared = true;
+              hideBar();
+            }}
+          />
+        </div>
       {:else if panel}
         <div class="page glass"><Privacy bind:this={privacy} start={settingsStart} onclose={closePanel} onsetup={runSetupAgain} /></div>
       {:else if card?.phase === "confirm"}
@@ -2120,6 +2190,7 @@
                       {#if n === 0 || homeEntries[n - 1].section !== r.section}
                         <div class="group label-caps">{r.section}</div>
                       {/if}
+                      <div class="rowwrap" class:clip={isClip(r.item)}>
                       <Row
                         tag="button"
                         role="option"
@@ -2158,9 +2229,11 @@
                         {/snippet}
                         {#snippet end()}
                           {#if r.section === "Recent"}<span class="when">{ageLabel(r.ts, Math.floor(Date.now() / 1000))}</span>{/if}
-                          {#if n === homeAt}{@render enterHint(openLabel(r.item))}{/if}
+                          {#if n === homeAt && !isClip(r.item)}{@render enterHint(openLabel(r.item))}{/if}
                         {/snippet}
                       </Row>
+                      {@render rowActs(r.item, n === homeAt)}
+                      </div>
                     </li>
                   {/each}
                 </ul>
@@ -2313,8 +2386,12 @@
             {#if fromClipboard || (emptySection === 2 && !offer)}
               <p class="readline trust">
                 <span>{status?.paused ? "Paused: nothing you copy is recorded." : "Clips are encrypted on this PC; text that looks like a secret is masked."}</span>
-                <button type="button" class="btn small text" title="Pauses recording and all background work" onclick={togglePause}
-                  >{status?.paused ? "Resume" : "Pause"}</button
+                <button
+                  type="button"
+                  class="headicon"
+                  title={status?.paused ? "Resume history" : "Pause history (pauses recording and all background work)"}
+                  aria-label={status?.paused ? "Resume history" : "Pause history"}
+                  onclick={togglePause}><Icon name={status?.paused ? "play" : "pause"} /></button
                 >
               </p>
             {/if}
@@ -2355,6 +2432,7 @@
                     {#if !top && (i === 1 || groupOf(items[i - 1]) !== groupOf(item))}
                       <div class="group label-caps">{groupOf(item)}</div>
                     {/if}
+                    <div class="rowwrap" class:clip={isClip(item)}>
                     <Row
                       role="option"
                       tabindex={-1}
@@ -2424,9 +2502,11 @@
                         {#if pinnedIds.has(item.id) || item.source === "saved"}
                           <span class="when" role="img" aria-label="Pinned" title="Pinned">★</span>
                         {/if}
-                        {#if i === selected && defaultAction(item)}{@render enterHint(openLabel(item))}{/if}
+                        {#if i === selected && defaultAction(item) && !isClip(item)}{@render enterHint(openLabel(item))}{/if}
                       {/snippet}
                     </Row>
+                    {@render rowActs(item, i === selected)}
+                    </div>
                   </li>
                 {/each}
                 {#if understood}{@render exactRow()}{/if}
@@ -2473,16 +2553,16 @@
                   <span class="sub">{groupOf(cur)}</span>
                 </div>
               {/if}
-              <div class="prevactions">
-                {#if defaultAction(cur)}
+              <!-- A clip's actions are the small icons on its row. -->
+              <div class="prevactions" hidden={isClip(cur)}>
+                {#if defaultAction(cur) && !isClip(cur)}
                   <button class="btn small primary" onclick={() => activate(cur)}
                     >{openLabel(cur)}{#if rowKeys(cur).paste}&nbsp;<kbd>Enter</kbd>{/if}</button
                   >
                 {/if}
-                {#if rowKeys(cur).paste && verbOf(defaultAction(cur) ?? "") === "copy_clip"}
-                  <button class="btn small" onclick={() => doAction(rowKeys(cur).paste ?? "", cur)}>Paste <kbd>Shift+Enter</kbd></button>
-                {:else if kindName(cur.kind) === "clipboard" && verbOf(defaultAction(cur) ?? "") !== "copy_clip"}
-                  <button class="btn small" onclick={() => doAction(rowKeys(cur).copy?.action ?? "", cur)}>Copy <kbd>Ctrl+C</kbd></button>
+                {#if shiftAction(rowKeys(cur), defaultAction(cur)) && !isClip(cur)}
+                  {@const other = shiftAction(rowKeys(cur), defaultAction(cur))!}
+                  <button class="btn small" onclick={() => doAction(other.action, cur)}>{other.label} <kbd>Shift+Enter</kbd></button>
                 {/if}
                 {#if isFile(cur)}
                   <button class="btn small" title="Ctrl+Enter or Ctrl+E" onclick={() => doAction("reveal", cur)}>Show in folder</button>
@@ -2555,7 +2635,107 @@
   {/if}
 </main>
 
+<!-- Laid over the row's right end: nothing shifts and the row keeps its height.
+     Keys stay with the search box; Right and right-click offer the same. -->
+{#snippet rowActs(item: Item, selected: boolean)}
+  {@const buttons = rowButtons(item, pinnedIds.has(item.id), ui.paste_on_click)}
+  {#if buttons.length > 0}
+    <span class="rowacts" class:on={selected}>
+      {#each buttons as b (b.icon)}
+        <button
+          type="button"
+          tabindex={-1}
+          title={b.label}
+          aria-label={b.label}
+          aria-disabled={b.off}
+          class:set={b.on}
+          onmousedown={(e) => e.preventDefault()}
+          onclick={(e) => {
+            if (b.off) return;
+            if (b.action === "more") clipMenu(item, e.currentTarget);
+            else if (b.action) doAction(b.action, item);
+            else activate(item);
+          }}><Icon name={b.icon} /></button
+        >
+      {/each}
+    </span>
+  {/if}
+{/snippet}
+
 <style>
+  .rowwrap {
+    position: relative;
+  }
+  .rowacts {
+    position: absolute;
+    top: 50%;
+    right: var(--sp-2);
+    transform: translateY(-50%);
+    display: none;
+    gap: 2px;
+    background: var(--base);
+    border-radius: var(--r-md);
+  }
+  .rowwrap:hover .rowacts,
+  .rowacts.on {
+    display: flex;
+  }
+  .rowacts button {
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-md);
+    background: none;
+    color: var(--text);
+    cursor: pointer;
+  }
+  .rowacts button:hover {
+    background: var(--accent-soft);
+    color: var(--accent-text);
+  }
+  .rowacts button.set {
+    color: var(--accent-text);
+  }
+  .rowacts button.set :global(svg) {
+    fill: currentColor;
+  }
+  .rowacts button[aria-disabled="true"] {
+    opacity: 0.35;
+    background: none;
+    cursor: default;
+  }
+  /* A clip row keeps room at its end: the age gives way to the icons, and
+     nothing else moves. */
+  .rowwrap.clip .when {
+    min-width: 92px;
+    text-align: right;
+  }
+  .rowwrap.clip:hover .when,
+  .rowwrap.clip:has(.rowacts.on) .when {
+    visibility: hidden;
+  }
+  .headicon {
+    all: unset;
+    box-sizing: border-box;
+    flex: none;
+    width: 24px;
+    height: 24px;
+    display: grid;
+    place-items: center;
+    border-radius: var(--r-md);
+    color: var(--text-soft);
+    cursor: pointer;
+  }
+  .headicon:hover {
+    background: var(--accent-soft);
+    color: var(--accent-text);
+  }
+  .headicon:focus-visible {
+    outline: 2px solid var(--accent);
+  }
   /* No outer card: no background, border, radius or shadow on the wrapper. */
   .bar {
     width: 100%;
@@ -2641,6 +2821,50 @@
     flex: 1;
     min-width: 0;
   }
+  .searchbox[hidden] {
+    display: none;
+  }
+  .screen {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+  }
+  .screen h1 {
+    margin: 0;
+    font-size: 22px;
+    font-weight: 600;
+    line-height: 1.25;
+  }
+  .path {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    color: var(--muted);
+    font-size: var(--fs-xs);
+  }
+  .path button {
+    all: unset;
+    cursor: pointer;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .path button:hover {
+    color: var(--accent-text);
+  }
+  .path button:focus-visible {
+    outline: 2px solid var(--accent);
+  }
+  .path .here {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: var(--text-soft);
+  }
   .search {
     all: unset;
     box-sizing: border-box;
@@ -2684,9 +2908,6 @@
   }
   .readline.muted {
     color: var(--muted);
-  }
-  .search[readonly] {
-    caret-color: transparent;
   }
   .search::placeholder {
     color: var(--muted);
@@ -3001,6 +3222,9 @@
     display: flex;
     gap: 8px;
     flex-wrap: wrap;
+  }
+  .prevactions[hidden] {
+    display: none;
   }
   .results {
     list-style: none;

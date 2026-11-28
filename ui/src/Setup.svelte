@@ -93,6 +93,11 @@
     step = to;
   }
 
+  /** The Back arrow: the step before this one, once nothing is being saved. */
+  export function back() {
+    if (!busy && step > 1) go(step - 1);
+  }
+
   async function addFolder() {
     try {
       const picked = await invoke<string | null>("pick_folder");
@@ -278,7 +283,6 @@
       <button type="button" class="btn text" onclick={onclose}>Skip setup <kbd>Esc</kbd></button>
     {/if}
     <span class="msg" role="status">{message}</span>
-    {#if step > 1}<button type="button" class="btn" disabled={busy} onclick={() => go(step - 1)}>Back</button>{/if}
     {#if step === 1}
       <button bind:this={primary} type="button" class="btn primary" onclick={() => go(2)}>Start setup</button>
     {:else if step === 2}

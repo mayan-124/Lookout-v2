@@ -489,7 +489,8 @@ impl ImageBuffer {
     /// Converts image to standard Windows 32-bit CF_DIB memory structure (BITMAPINFOHEADER + BGRA pixels).
     pub fn to_dib_bytes(&self) -> Vec<u8> {
         // BITMAPINFOHEADER is 40 bytes.
-        // biWidth = width, biHeight = -(height as i32) for top-down DIB.
+        // The rows go bottom up (a positive biHeight): Windows does not make a
+        // bitmap from a top-down one, so such a copy is missed by some programs.
         let header_size = 40usize;
         let pixel_bytes = (self.width as usize) * (self.height as usize) * 4;
         let total_size = header_size + pixel_bytes;
@@ -501,8 +502,8 @@ impl ImageBuffer {
         dib[0..4].copy_from_slice(&40u32.to_le_bytes());
         // biWidth: width
         dib[4..8].copy_from_slice(&(self.width as i32).to_le_bytes());
-        // biHeight: -height (top-down)
-        dib[8..12].copy_from_slice(&(-(self.height as i32)).to_le_bytes());
+        // biHeight: height (bottom-up)
+        dib[8..12].copy_from_slice(&(self.height as i32).to_le_bytes());
         // biPlanes: 1
         dib[12..14].copy_from_slice(&1u16.to_le_bytes());
         // biBitCount: 32
@@ -514,7 +515,11 @@ impl ImageBuffer {
 
         // Copy pixels converting RGBA to BGRA
         let mut dst = header_size;
-        for i in 0..((self.width * self.height) as usize) {
+        let w = self.width as usize;
+        for i in (0..self.height as usize)
+            .rev()
+            .flat_map(|y| y * w..(y + 1) * w)
+        {
             let src = i * 4;
             let r = self.pixels[src];
             let g = self.pixels[src + 1];

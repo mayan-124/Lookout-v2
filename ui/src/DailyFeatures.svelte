@@ -40,9 +40,11 @@
   const isOn = (id: string) => !!addon(id)?.enabled && !!addon(id)?.approved;
   const imagesOn = $derived(addon(CLIPBOARD_ID)?.config.keep_images === "on");
   const wanted = $derived(DAILY.filter((o) => ticks[o.id] && addon(o.id) && !isOn(o.id)));
-  const wantsImages = $derived(images && !imagesOn && !!ticks[CLIPBOARD_ID] && !!addon(CLIPBOARD_ID));
+  // Pictures are on unless turned off; before the add-on is on, the box can
+  // change that either way.
+  const changesImages = $derived(images !== imagesOn && !!ticks[CLIPBOARD_ID] && !!addon(CLIPBOARD_ID));
   $effect(() => {
-    ready = loaded && (wanted.length > 0 || wantsImages || engine !== savedEngine);
+    ready = loaded && (wanted.length > 0 || changesImages || engine !== savedEngine);
   });
 
   onMount(async () => {
@@ -64,7 +66,16 @@
   /** Turns on what is ticked, one at a time. True when nothing failed. */
   export async function turnOn(): Promise<boolean> {
     errors = {};
-    const pictures = wantsImages;
+    const pictures = changesImages ? images : null;
+    // Off is saved first, so no picture is recorded in between.
+    if (pictures === false) {
+      try {
+        addons = await invoke<Addon[]>("set_keep_images", { on: false });
+      } catch {
+        errors.images = CANNOT_TURN_ON;
+        return false;
+      }
+    }
     for (const o of wanted) {
       try {
         addons = await invoke<Addon[]>("plugin_turn_on", { id: o.id });
@@ -72,7 +83,7 @@
         errors[o.id] = CANNOT_TURN_ON;
       }
     }
-    if (pictures && isOn(CLIPBOARD_ID)) {
+    if (pictures === true && isOn(CLIPBOARD_ID)) {
       try {
         addons = await invoke<Addon[]>("set_keep_images", { on: true });
       } catch {
@@ -128,8 +139,8 @@
   <label class="pick">
     <input
       type="checkbox"
-      checked={imagesOn || (images && !!ticks[CLIPBOARD_ID])}
-      disabled={busy || imagesOn || !ticks[CLIPBOARD_ID] || !addon(CLIPBOARD_ID)}
+      checked={isOn(CLIPBOARD_ID) ? imagesOn || images : images && !!ticks[CLIPBOARD_ID]}
+      disabled={busy || (isOn(CLIPBOARD_ID) && imagesOn) || !ticks[CLIPBOARD_ID] || !addon(CLIPBOARD_ID)}
       onchange={(e) => (images = e.currentTarget.checked)}
     />
     <span class="fl">

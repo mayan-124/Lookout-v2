@@ -30,7 +30,8 @@
     icon: boolean;
   }
 
-  let { source, embedded = false }: { source: Source | null; embedded?: boolean } = $props();
+  // `quiet`: no small panel, only the large preview that Space opens.
+  let { source, embedded = false, quiet = false }: { source: Source | null; embedded?: boolean; quiet?: boolean } = $props();
 
   let data = $state<PV | null>(null);
   let loading = $state(false);
@@ -188,11 +189,13 @@
 {/snippet}
 
 {#if source}
-  <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-  <aside class="panel" class:embedded tabindex="0" aria-label="File preview" aria-busy={loading}>
-    {@render body(false)}
-    {#if data}<p class="hintline">Click or Tab here, then <kbd>Space</kbd> for a larger preview</p>{/if}
-  </aside>
+  {#if !quiet}
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+    <aside class="panel" class:embedded tabindex="0" aria-label="File preview" aria-busy={loading}>
+      {@render body(false)}
+      {#if data}<p class="hintline">Click or Tab here, then <kbd>Space</kbd> for a larger preview</p>{/if}
+    </aside>
+  {/if}
   {#if pv.overlay}
     <div class="scrim" role="presentation" onclick={() => (pv.overlay = false)}>
       <div class="big" role="dialog" aria-label="Large preview" tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={() => {}}>

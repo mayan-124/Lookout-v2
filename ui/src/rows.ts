@@ -15,8 +15,10 @@ export interface Keys {
   copy?: { action: string; label: string };
   /** Ctrl+Shift+C */
   copyFile?: string;
-  /** Shift+Enter: paste a clip into the app that was in front. */
+  /** Pastes a clip or a note into the app that was in front. */
   paste?: string;
+  /** Pastes a clip without its styling. */
+  plain?: string;
   /** Ctrl+Enter or Ctrl+E */
   reveal?: string;
   /** "Rename…" on a folder, which asks for a pattern (actions list only). */
@@ -80,13 +82,21 @@ export function rowKeys(i: RowItem, pinned = false): Keys {
     };
   }
   if (kind === "note") {
-    return { copy: { action: "note_copy", label: "Copy" }, remove: { action: "note_delete", label: "Delete" } };
+    return {
+      paste: "note_paste",
+      copy: { action: "note_copy", label: "Copy" },
+      remove: { action: "note_delete", label: "Delete" },
+    };
   }
   if (kind === "timer") return { remove: { action: "timer_cancel", label: "Cancel timer" } };
   if (kind === "clipboard") {
     const copy = addonAction(i, "copy_clip");
     const remove = addonAction(i, "delete_clip");
+    const unpinClip = addonAction(i, "unpin_clip");
+    const pinClip = addonAction(i, "pin_clip");
     return {
+      plain: addonAction(i, "paste_plain") ?? undefined,
+      pin: unpinClip ? { action: unpinClip, label: "Unpin" } : pinClip ? { action: pinClip, label: "Pin" } : undefined,
       paste: addonAction(i, "paste_clip") ?? undefined,
       copy: copy ? { action: copy, label: "Copy" } : undefined,
       remove: remove ? { action: remove, label: "Delete" } : undefined,
@@ -96,35 +106,100 @@ export function rowKeys(i: RowItem, pinned = false): Keys {
   return pin;
 }
 
-/** The clipboard add-on's answer when a clip was copied but could not be pasted. */
-export const PASTE_FAILED = "Copied. Press Ctrl+V";
+/**
+ * What a click or Enter starts: a clip or a note is pasted while "Clicking a
+ * clip pastes it" is on; everything else keeps the action it came with.
+ */
+export const mainAction = (i: RowItem, own: string, pasteOnClick: boolean): string =>
+  (pasteOnClick ? rowKeys(i).paste : undefined) ?? own;
+
+/** Shift+Enter: the other one of copy and paste. */
+export function shiftAction(keys: Keys, main: string | null): { action: string; label: string } | undefined {
+  if (!keys.paste) return undefined;
+  return main === keys.paste ? keys.copy : { action: keys.paste, label: "Paste" };
+}
+
+const PASTES = ["paste_clip", "paste_plain", "note_paste"];
+const COPIES = ["copy_path", "copy_file", "copy_clip", "copy_pretty", "answer_copy", "note_copy"];
+const KEEPS = ["note_save", "saved_add"];
+/** A copy, a save or a pin: each is told in a small notice. */
+const copiesOrSaves = (verb: string) => COPIES.includes(verb) || KEEPS.includes(verb) || verb.startsWith("txt_");
 
 /**
- * Whether a finished action puts the bar away: a paste that worked always, a
- * copy or a saved note while "Hide the bar after copy or save" is on.
+ * Whether a finished action puts the bar away: a paste always (a notice says if
+ * the keys could not be sent), a copy, save or pin while "Hide the bar after
+ * copy or save" is on.
  */
-export function hidesBar(action: string, message: string, hideAfterCopy: boolean): boolean {
+export function hidesBar(action: string, hideAfterCopy: boolean): boolean {
   const verb = verbOf(action);
-  if (verb === "paste_clip" || verb === "paste_plain") return message !== PASTE_FAILED;
+  if (PASTES.includes(verb)) return true;
   // Locked, asleep, leaving or in another window: the next show starts clean.
   const leaves = ["system_lock", "system_sleep", "system_restart", "system_sign_out", "window_focus"];
   if (leaves.includes(verb)) return true;
-  const done = ["copy_path", "copy_file", "copy_clip", "copy_pretty", "answer_copy", "note_copy", "note_save"];
-  return hideAfterCopy && done.includes(verb);
+  return hideAfterCopy && copiesOrSaves(verb);
+}
+
+/**
+ * Whether the notice window tells the result (see toast.rs), so no result card
+ * is needed.
+ */
+export const noticed = (action: string, undoable: boolean) => undoable || copiesOrSaves(verbOf(action));
+
+export interface RowButton {
+  icon: "open" | "folder" | "clipboard" | "pin" | "copy" | "more";
+  label: string;
+  /** "" runs the row's own action; "more" opens the row's small menu. */
+  action: string;
+  /** Shown greyed: it cannot be used on this row. */
+  off?: boolean;
+  /** A pin that is set. */
+  on?: boolean;
+}
+
+/** The small buttons a clip, file, folder or app row shows under the pointer. */
+export function rowButtons(i: RowItem, pinned = false, pasteOnClick = true): RowButton[] {
+  const kind = kindOf(i);
+  if (kind === "clipboard") {
+    const keys = rowKeys(i);
+    if (!keys.copy) return [];
+    return [
+      { icon: "copy", label: pasteOnClick && keys.paste ? "Copy (Shift+Enter)" : "Copy (Enter)", action: keys.copy.action },
+      keys.pin
+        ? { icon: "pin", label: `${keys.pin.label} (Ctrl+D)`, action: keys.pin.action, on: keys.pin.label === "Unpin" }
+        : { icon: "pin", label: "Pictures are kept for 24 hours and cannot be pinned", action: "", off: true },
+      { icon: "more", label: "More", action: "more" },
+    ];
+  }
+  if (!isFileRow(kind, i.source, i.uri) && kind !== "app") return [];
+  const keys = rowKeys(i, pinned);
+  return [
+    { icon: "open" as const, label: "Open", action: "" },
+    ...(keys.reveal ? [{ icon: "folder" as const, label: "Show in folder", action: keys.reveal }] : []),
+    ...(keys.copy ? [{ icon: "clipboard" as const, label: keys.copy.label, action: keys.copy.action }] : []),
+    ...(keys.pin ? [{ icon: "pin" as const, label: keys.pin.label.slice(2), action: keys.pin.action }] : []),
+  ];
 }
 
 /** Actions after which the list on screen is out of date. */
 export const changesList = (action: string) =>
-  ["note_save", "note_delete", "timer_cancel", "delete_clip", "saved_remove", "window_minimize", "window_close"].includes(
-    verbOf(action),
-  );
+  [
+    "note_save",
+    "note_delete",
+    "timer_cancel",
+    "delete_clip",
+    "pin_clip",
+    "unpin_clip",
+    "saved_remove",
+    "window_minimize",
+    "window_close",
+  ].includes(verbOf(action));
 
 /** Actions that change the pinned list, so Home's lists are asked for again. */
 export const changesPins = (action: string) => ["saved_add", "saved_remove", "pin_up", "pin_down"].includes(action);
 
 /** Actions that say nothing when they work: what changed is on screen. */
 export const isQuiet = (action: string) =>
-  ["saved_add", "pin_up", "pin_down", "window_minimize", "window_close"].includes(action);
+  ["saved_add", "pin_up", "pin_down", "window_minimize", "window_close", "pin_clip", "unpin_clip"].includes(verbOf(action));
 
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
