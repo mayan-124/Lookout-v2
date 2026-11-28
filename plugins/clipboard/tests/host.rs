@@ -277,7 +277,15 @@ fn text_actions_over_json_rpc_with_real_clipboard_and_all_input_sizes() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let cb = WindowsClipboard::new();
-    let original = cb.read();
+    // A first read waits for the copy to settle.
+    let mut original = cb.read();
+    for _ in 0..50 {
+        if original != Read::Busy {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        original = cb.read();
+    }
     let inputs: Vec<(&str, String)> = vec![
         (
             "short",

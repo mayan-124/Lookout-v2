@@ -54,10 +54,10 @@ const CF_BITMAP: u32 = 2;
 const CF_DIB: u32 = 8;
 const CF_UNICODETEXT: u32 = 13;
 
-/// How long a new copy is left alone before its picture is asked for. A program
-/// may hand over a picture it has not rendered yet and then finish the copy (as
-/// OLE does); asking in between holds the clipboard, and its copy fails.
-const PICTURE_SETTLE: Duration = Duration::from_millis(300);
+/// How long a new copy is left alone before it is read. A program may hand over
+/// text or a picture it has not rendered yet and then finish the copy (as OLE
+/// does); asking in between holds the clipboard, and its copy fails.
+const SETTLE: Duration = Duration::from_millis(150);
 
 /// Present means "do not record".
 pub const EXCLUDE_IF_PRESENT: &[&str] = &[
@@ -77,7 +77,7 @@ pub struct WindowsClipboard {
     if_present: Vec<u32>,
     if_zero: Vec<u32>,
     png: u32,
-    /// The newest copy a picture was looked for in, and when that was first.
+    /// The newest copy asked about, and when that was first.
     seen: Mutex<(u32, Instant)>,
 }
 
@@ -198,6 +198,18 @@ impl WindowsClipboard {
             png: register("PNG"),
             seen: Mutex::new((0, Instant::now())),
         }
+    }
+
+    /// Whether the newest copy has been left alone for [`SETTLE`]. Until then
+    /// the clipboard is not even opened.
+    fn settled(&self) -> bool {
+        // SAFETY: no arguments; reads a counter.
+        let seq = unsafe { GetClipboardSequenceNumber() };
+        let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        if seen.0 != seq {
+            *seen = (seq, Instant::now());
+        }
+        seen.1.elapsed() >= SETTLE
     }
 
     fn with_open<T>(f: impl FnOnce() -> T) -> Option<T> {
@@ -413,6 +425,10 @@ impl ClipboardIo for WindowsClipboard {
     }
 
     fn read(&self) -> Read {
+        // The watcher asks again shortly.
+        if !self.settled() {
+            return Read::Busy;
+        }
         Self::with_open(|| {
             // SAFETY: the clipboard is open for the duration of this closure.
             let available = |f: u32| unsafe { IsClipboardFormatAvailable(f) } != 0;
@@ -444,16 +460,9 @@ impl ClipboardIo for WindowsClipboard {
     }
 
     fn read_image(&self) -> ImageRead {
-        {
-            let seq = self.sequence();
-            let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
-            if seen.0 != seq {
-                *seen = (seq, Instant::now());
-            }
-            // The watcher asks again shortly.
-            if seen.1.elapsed() < PICTURE_SETTLE {
-                return ImageRead::Busy;
-            }
+        // Something new may have been copied since the text was looked for.
+        if !self.settled() {
+            return ImageRead::Busy;
         }
         // Pixels are copied while the clipboard is open and encoded after.
         let look = || {

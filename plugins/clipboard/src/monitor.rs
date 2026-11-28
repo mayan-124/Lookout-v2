@@ -189,7 +189,8 @@ fn tick_image(io: &dyn ClipboardIo, shared: &Shared, seq: u32, last_seq: &mut u3
 }
 
 /// Looks at the clipboard now if it changed since the last look (shared by the
-/// watcher and by searches, so a copy just made is always already recorded).
+/// watcher and by searches, so a copy made before a search is recorded by it; one
+/// made an instant ago may still be settling, and the watcher takes it next).
 pub fn catch_up(io: &dyn ClipboardIo, shared: &Shared) -> bool {
     let mut seq = lock(&shared.last_seq);
     tick(io, shared, &mut seq)
