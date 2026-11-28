@@ -4,7 +4,7 @@
   import { invoke } from "@tauri-apps/api/core";
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import Privacy from "./Privacy.svelte";
-  import Disk from "./Disk.svelte";
+  import Disk, { type DiskHead } from "./Disk.svelte";
   import { flip } from "svelte/animate";
   import { fade, fly } from "svelte/transition";
   import PreviewPanel from "./Preview.svelte";
@@ -15,7 +15,7 @@
   import Row from "./Row.svelte";
   import Icon, { type Ico } from "./Icon.svelte";
   import { ageLabel, changesList, changesPins, hidesBar, isQuiet, mainAction, noticed, rowButtons, rowKeys, shiftAction, verbOf } from "./rows";
-  import Trail from "./Trail.svelte";
+  import Back from "./Back.svelte";
   import { isClipRow, isFileRow, movedEnough } from "./dragout";
   import { iconLoader, iconTarget, rowWatcher } from "./appicons";
   import { keepsPage, keepsSearch } from "./lastsearch";
@@ -432,13 +432,20 @@
     if (error) notice = error;
     input?.focus();
   }
-  // The lists that are screens of their own: each has Back and a breadcrumb.
-  const trail = $derived.by(() => {
-    if (panel || disk || card) return null;
-    if (isHelpQuery(query)) return "Help";
-    if (typedSection(query) === 2) return "Clipboard";
-    if (typedSection(query) === 3) return "Capture";
-    return /^\s*notes(\s|$)/i.test(query) ? "Notes" : null;
+  // The lists that are screens of their own (help, clips, captures, notes).
+  const listScreen = $derived(
+    !panel && !disk && !card && (isHelpQuery(query) || typedSection(query) >= 2 || /^\s*notes(\s|$)/i.test(query)),
+  );
+  // What the Disk view puts in the search row: its title and the path under it.
+  let diskHead = $state.raw<DiskHead>({ title: "Disk analyzer", trail: [] });
+  let diskView: ReturnType<typeof Disk> | undefined = $state();
+  /** The one Back arrow: what it does on this screen, or null on Home. */
+  const back = $derived.by<{ go: () => void; title?: string } | null>(() => {
+    if (card) return null;
+    if (showSetup) return setup! > 1 ? { go: () => setupView?.back(), title: "Back" } : null;
+    if (disk) return { go: () => diskView?.back() };
+    if (panel) return { go: leavePanel };
+    return listScreen ? { go: goHome } : null;
   });
   function goHome() {
     query = "";
@@ -1282,8 +1289,11 @@
         e.preventDefault();
         remember(query);
         // From a list of its own (clips, notes, help), one step back first.
-        if (trail) goHome();
-        else if (pinned && query !== "") {
+        if (listScreen) {
+          goHome();
+          break;
+        }
+        if (pinned && query !== "") {
           // A pinned window stays: the first Esc clears the query, the next hides it.
           query = "";
           run("");
@@ -1649,6 +1659,7 @@
     add(keys.openFolder, "Open folder");
     add(keys.copy?.action, keys.copy?.label ?? "");
     add(keys.paste, "Paste");
+    add(keys.plain, "Paste as plain text");
     add(keys.copyFile, "Copy file");
     add(keys.pin?.action, keys.pin?.label ?? "");
     add(keys.reveal, "Show in folder");
@@ -1661,6 +1672,22 @@
     if (keys.remove?.action !== keys.pin?.action) add(keys.remove?.action, keys.remove?.label ?? "");
     if (!home && ui.show.quick_keys && canKey(i)) entries.push({ label: "Set quick key", run: () => startKey(i) });
     return entries;
+  }
+  /** A clip row's "..." button. */
+  function clipMenu(i: Item, button: Element) {
+    const keys = rowKeys(i);
+    const entry = (label: string, action: string | undefined): Entry[] =>
+      action ? [{ label, run: () => doAction(action, i) }] : [];
+    const r = button.getBoundingClientRect();
+    openMenu(
+      [
+        ...entry("Delete", keys.remove?.action),
+        ...entry("Paste as plain text", keys.plain),
+        { label: status?.paused ? "Resume history" : "Pause history", run: togglePause },
+      ],
+      r.right - 180,
+      r.bottom + 2,
+    );
   }
   const searchMenu = (text: string): Entry[] => [
     { label: "Search", run: () => setInput(text) },
@@ -1845,7 +1872,7 @@
       path: PATHLIKE.test(query),
       clears: pinned && query !== "",
       shift: cur ? shiftAction(rowKeys(cur), defaultAction(cur))?.label : null,
-      back: !!trail,
+      back: listScreen,
     }),
   );
 
@@ -1941,8 +1968,26 @@
   <div class="col" class:wide={disk} bind:this={colEl}>
     <div class="head">
     <div class="searchrow glass" data-tauri-drag-region>
-      <Orb mode={orbMode} active={visible && !look.reduced} />
-      <div class="searchbox">
+      {#if back}
+        <Back onback={back.go} title={back.title} />
+      {:else}
+        <Orb mode={orbMode} active={visible && !look.reduced} />
+      {/if}
+      {#if disk || panel}
+        <!-- Disk and Settings have no search: their title stands here. -->
+        <div class="screen" data-tauri-drag-region>
+          <h1>{panel ? "Settings" : diskHead.title}</h1>
+          {#if disk && !panel && diskHead.trail.length}
+            <nav class="path" aria-label="Folder path">
+              {#each diskHead.trail as c, i}
+                {#if i > 0}<span aria-hidden="true">›</span>{/if}
+                {#if c.go}<button type="button" onclick={c.go}>{c.name}</button>{:else}<span class="here">{c.name}</span>{/if}
+              {/each}
+            </nav>
+          {/if}
+        </div>
+      {/if}
+      <div class="searchbox" hidden={disk || panel}>
       {#if ghost}
         <span class="ghost" aria-hidden="true"><span class="typed">{query}</span>{ghost}</span>
       {/if}
@@ -1967,9 +2012,7 @@
         }}
         class="search"
         type="text"
-        placeholder={panel ? "Settings" : "Search files and apps, or type help"}
-        readonly={panel}
-        tabindex={panel ? -1 : 0}
+        placeholder="Search files and apps, or type help"
         autocomplete="off"
         spellcheck="false"
         role="combobox"
@@ -2042,6 +2085,8 @@
       {:else if disk}
         <div class="page glass diskpage">
           <Disk
+            bind:this={diskView}
+            bind:head={diskHead}
             onclose={closeDisk}
             onhide={() => {
               cleared = true;
@@ -2126,7 +2171,6 @@
         </section>
       {:else if showHelp}
         <div class="card glass">
-          <Trail path={["Home", "Help"]} onback={goHome} />
           <Help entries={helpList} words={ui.mode === "full"} bind:selected={helpSelected} onpick={pickHelp} ontoggle={() => (helpAdvanced = !helpAdvanced)} />
         </div>
       {:else if compact}
@@ -2146,7 +2190,7 @@
                       {#if n === 0 || homeEntries[n - 1].section !== r.section}
                         <div class="group label-caps">{r.section}</div>
                       {/if}
-                      <div class="rowwrap">
+                      <div class="rowwrap" class:clip={isClip(r.item)}>
                       <Row
                         tag="button"
                         role="option"
@@ -2185,7 +2229,7 @@
                         {/snippet}
                         {#snippet end()}
                           {#if r.section === "Recent"}<span class="when">{ageLabel(r.ts, Math.floor(Date.now() / 1000))}</span>{/if}
-                          {#if n === homeAt}{@render enterHint(openLabel(r.item))}{/if}
+                          {#if n === homeAt && !isClip(r.item)}{@render enterHint(openLabel(r.item))}{/if}
                         {/snippet}
                       </Row>
                       {@render rowActs(r.item, n === homeAt)}
@@ -2298,7 +2342,6 @@
       {:else}
         <div class="res" class:one={items.length === 0} in:fly={{ x: 16, duration: dur(120), delay: dur(50) }}>
           <div class="card glass listcard">
-            {#if trail}<Trail path={["Home", trail]} onback={goHome} />{/if}
             {#if offers.length > 0}
               <div class="filters" role="group" aria-label="Suggestions">
                 {#each offers as o, n (o.text)}
@@ -2343,8 +2386,12 @@
             {#if fromClipboard || (emptySection === 2 && !offer)}
               <p class="readline trust">
                 <span>{status?.paused ? "Paused: nothing you copy is recorded." : "Clips are encrypted on this PC; text that looks like a secret is masked."}</span>
-                <button type="button" class="btn small text" title="Pauses recording and all background work" onclick={togglePause}
-                  >{status?.paused ? "Resume" : "Pause"}</button
+                <button
+                  type="button"
+                  class="headicon"
+                  title={status?.paused ? "Resume history" : "Pause history (pauses recording and all background work)"}
+                  aria-label={status?.paused ? "Resume history" : "Pause history"}
+                  onclick={togglePause}><Icon name={status?.paused ? "play" : "pause"} /></button
                 >
               </p>
             {/if}
@@ -2385,7 +2432,7 @@
                     {#if !top && (i === 1 || groupOf(items[i - 1]) !== groupOf(item))}
                       <div class="group label-caps">{groupOf(item)}</div>
                     {/if}
-                    <div class="rowwrap">
+                    <div class="rowwrap" class:clip={isClip(item)}>
                     <Row
                       role="option"
                       tabindex={-1}
@@ -2455,7 +2502,7 @@
                         {#if pinnedIds.has(item.id) || item.source === "saved"}
                           <span class="when" role="img" aria-label="Pinned" title="Pinned">★</span>
                         {/if}
-                        {#if i === selected && defaultAction(item)}{@render enterHint(openLabel(item))}{/if}
+                        {#if i === selected && defaultAction(item) && !isClip(item)}{@render enterHint(openLabel(item))}{/if}
                       {/snippet}
                     </Row>
                     {@render rowActs(item, i === selected)}
@@ -2506,13 +2553,14 @@
                   <span class="sub">{groupOf(cur)}</span>
                 </div>
               {/if}
-              <div class="prevactions">
-                {#if defaultAction(cur)}
+              <!-- A clip's actions are the small icons on its row. -->
+              <div class="prevactions" hidden={isClip(cur)}>
+                {#if defaultAction(cur) && !isClip(cur)}
                   <button class="btn small primary" onclick={() => activate(cur)}
                     >{openLabel(cur)}{#if rowKeys(cur).paste}&nbsp;<kbd>Enter</kbd>{/if}</button
                   >
                 {/if}
-                {#if shiftAction(rowKeys(cur), defaultAction(cur))}
+                {#if shiftAction(rowKeys(cur), defaultAction(cur)) && !isClip(cur)}
                   {@const other = shiftAction(rowKeys(cur), defaultAction(cur))!}
                   <button class="btn small" onclick={() => doAction(other.action, cur)}>{other.label} <kbd>Shift+Enter</kbd></button>
                 {/if}
@@ -2590,7 +2638,7 @@
 <!-- Laid over the row's right end: nothing shifts and the row keeps its height.
      Keys stay with the search box; Right and right-click offer the same. -->
 {#snippet rowActs(item: Item, selected: boolean)}
-  {@const buttons = rowButtons(item, pinnedIds.has(item.id))}
+  {@const buttons = rowButtons(item, pinnedIds.has(item.id), ui.paste_on_click)}
   {#if buttons.length > 0}
     <span class="rowacts" class:on={selected}>
       {#each buttons as b (b.icon)}
@@ -2599,8 +2647,15 @@
           tabindex={-1}
           title={b.label}
           aria-label={b.label}
+          aria-disabled={b.off}
+          class:set={b.on}
           onmousedown={(e) => e.preventDefault()}
-          onclick={() => (b.action ? doAction(b.action, item) : activate(item))}><Icon name={b.icon} /></button
+          onclick={(e) => {
+            if (b.off) return;
+            if (b.action === "more") clipMenu(item, e.currentTarget);
+            else if (b.action) doAction(b.action, item);
+            else activate(item);
+          }}><Icon name={b.icon} /></button
         >
       {/each}
     </span>
@@ -2640,6 +2695,46 @@
   .rowacts button:hover {
     background: var(--accent-soft);
     color: var(--accent-text);
+  }
+  .rowacts button.set {
+    color: var(--accent-text);
+  }
+  .rowacts button.set :global(svg) {
+    fill: currentColor;
+  }
+  .rowacts button[aria-disabled="true"] {
+    opacity: 0.35;
+    background: none;
+    cursor: default;
+  }
+  /* A clip row keeps room at its end: the age gives way to the icons, and
+     nothing else moves. */
+  .rowwrap.clip .when {
+    min-width: 92px;
+    text-align: right;
+  }
+  .rowwrap.clip:hover .when,
+  .rowwrap.clip:has(.rowacts.on) .when {
+    visibility: hidden;
+  }
+  .headicon {
+    all: unset;
+    box-sizing: border-box;
+    flex: none;
+    width: 24px;
+    height: 24px;
+    display: grid;
+    place-items: center;
+    border-radius: var(--r-md);
+    color: var(--text-soft);
+    cursor: pointer;
+  }
+  .headicon:hover {
+    background: var(--accent-soft);
+    color: var(--accent-text);
+  }
+  .headicon:focus-visible {
+    outline: 2px solid var(--accent);
   }
   /* No outer card: no background, border, radius or shadow on the wrapper. */
   .bar {
@@ -2726,6 +2821,50 @@
     flex: 1;
     min-width: 0;
   }
+  .searchbox[hidden] {
+    display: none;
+  }
+  .screen {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+  }
+  .screen h1 {
+    margin: 0;
+    font-size: 22px;
+    font-weight: 600;
+    line-height: 1.25;
+  }
+  .path {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    color: var(--muted);
+    font-size: var(--fs-xs);
+  }
+  .path button {
+    all: unset;
+    cursor: pointer;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .path button:hover {
+    color: var(--accent-text);
+  }
+  .path button:focus-visible {
+    outline: 2px solid var(--accent);
+  }
+  .path .here {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: var(--text-soft);
+  }
   .search {
     all: unset;
     box-sizing: border-box;
@@ -2769,9 +2908,6 @@
   }
   .readline.muted {
     color: var(--muted);
-  }
-  .search[readonly] {
-    caret-color: transparent;
   }
   .search::placeholder {
     color: var(--muted);
@@ -3086,6 +3222,9 @@
     display: flex;
     gap: 8px;
     flex-wrap: wrap;
+  }
+  .prevactions[hidden] {
+    display: none;
   }
   .results {
     list-style: none;

@@ -1,5 +1,5 @@
 <script lang="ts" module>
-  export type Ico = "app" | "folder" | "image" | "clipboard" | "file" | "rec" | "gif" | "scan" | "timer" | "moon" | "sun" | "gear" | "globe" | "network" | "key" | "warn" | "dot" | "calendar" | "clock" | "note" | "search" | "disk" | "open" | "pin";
+  export type Ico = "app" | "folder" | "image" | "clipboard" | "file" | "rec" | "gif" | "scan" | "timer" | "moon" | "sun" | "gear" | "globe" | "network" | "key" | "warn" | "dot" | "calendar" | "clock" | "note" | "search" | "disk" | "open" | "pin" | "copy" | "more" | "pause" | "play";
 </script>
 
 <script lang="ts">
@@ -52,6 +52,14 @@
     <path d="M6.5 3.5H3.5v9h9v-3M9.5 3h3.5v3.5M13 3L7.8 8.2" />
   {:else if name === "pin"}
     <path d="M8 2.3l1.7 3.6 3.9.5-2.9 2.7.8 3.9L8 11.1 4.5 13l.8-3.9-2.9-2.7 3.9-.5z" />
+  {:else if name === "copy"}
+    <rect x="5.5" y="5.5" width="8" height="8.5" rx="1.5" /><path d="M10.5 3.2A1.4 1.4 0 0 0 9.1 2H3.5A1.5 1.5 0 0 0 2 3.5v5.6a1.4 1.4 0 0 0 1.2 1.4" />
+  {:else if name === "more"}
+    <circle cx="3.2" cy="8" r="1.2" fill="currentColor" stroke="none" /><circle cx="8" cy="8" r="1.2" fill="currentColor" stroke="none" /><circle cx="12.8" cy="8" r="1.2" fill="currentColor" stroke="none" />
+  {:else if name === "pause"}
+    <path d="M5.5 3.5v9M10.5 3.5v9" />
+  {:else if name === "play"}
+    <path d="M5 3.5L12.5 8 5 12.5z" />
   {:else if name === "disk"}
     <circle cx="8" cy="8" r="5.5" /><path d="M8 8V2.5M8 8l4 3" />
   {:else}

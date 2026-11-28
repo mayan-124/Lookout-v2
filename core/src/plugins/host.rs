@@ -252,6 +252,23 @@ fn effective_config(defaults: &Value, saved: &Value) -> Value {
     Value::Object(out)
 }
 
+/// A setting whose default changed from "off" to "on": whoever had allowed the
+/// add-on before keeps what they had. A first approval saves the new default, so
+/// an allowed add-on without a saved value can only be from before.
+const CHANGED_DEFAULT: &str = "keep_images";
+
+/// Saves `value` for [`CHANGED_DEFAULT`], if the add-on has that setting and
+/// none is saved yet.
+fn settle_default(defaults: &Value, saved: &mut Value, value: Value) {
+    if defaults.get(CHANGED_DEFAULT).is_none() || saved.get(CHANGED_DEFAULT).is_some() {
+        return;
+    }
+    if !saved.is_object() {
+        *saved = json!({});
+    }
+    saved[CHANGED_DEFAULT] = value;
+}
+
 fn leak(s: String) -> &'static str {
     // One short string per plugin per start-up, bounded by the number of manifests.
     Box::leak(s.into_boxed_str())
@@ -313,7 +330,10 @@ impl PluginHost {
                 if plugins.iter().any(|p| p.manifest.id == manifest.id) {
                     continue;
                 }
-                let user = saved.get(&manifest.id).cloned().unwrap_or_default();
+                let mut user = saved.get(&manifest.id).cloned().unwrap_or_default();
+                if user.approved.is_some() {
+                    settle_default(&manifest.config_defaults, &mut user.config, json!("off"));
+                }
                 plugins.push(Arc::new(Plugin {
                     key: manifest.approval_key(),
                     source_id: leak(format!("plugin:{}", manifest.id)),
@@ -453,6 +473,12 @@ impl PluginHost {
                 if u.approved.as_deref() != Some(p.key.as_str()) {
                     if !accept_permissions {
                         return Err(HostError::NotApproved);
+                    }
+                    if u.approved.is_none() {
+                        let defaults = &p.manifest.config_defaults;
+                        if let Some(value) = defaults.get(CHANGED_DEFAULT).cloned() {
+                            settle_default(defaults, &mut u.config, value);
+                        }
                     }
                     u.approved = Some(p.key.clone());
                 }

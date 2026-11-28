@@ -164,7 +164,7 @@ export function footerHints(
     help: ["↑↓ pick", "Enter try", esc],
     setup: ["Tab next", "Enter choose", "Esc skip setup"],
     settings: ["Tab next", "Esc back"],
-    disk: ["↑↓ move", "→ expand", "Esc back"],
+    disk: ["↑↓ move", "Enter open", "Esc back"],
     confirm: ["Tab move", "Enter choose", "Esc cancel"],
     done: ["Esc close"],
   };

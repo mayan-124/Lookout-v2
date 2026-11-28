@@ -17,6 +17,8 @@ export interface Keys {
   copyFile?: string;
   /** Pastes a clip or a note into the app that was in front. */
   paste?: string;
+  /** Pastes a clip without its styling. */
+  plain?: string;
   /** Ctrl+Enter or Ctrl+E */
   reveal?: string;
   /** "Rename…" on a folder, which asks for a pattern (actions list only). */
@@ -90,7 +92,11 @@ export function rowKeys(i: RowItem, pinned = false): Keys {
   if (kind === "clipboard") {
     const copy = addonAction(i, "copy_clip");
     const remove = addonAction(i, "delete_clip");
+    const unpinClip = addonAction(i, "unpin_clip");
+    const pinClip = addonAction(i, "pin_clip");
     return {
+      plain: addonAction(i, "paste_plain") ?? undefined,
+      pin: unpinClip ? { action: unpinClip, label: "Unpin" } : pinClip ? { action: pinClip, label: "Pin" } : undefined,
       paste: addonAction(i, "paste_clip") ?? undefined,
       copy: copy ? { action: copy, label: "Copy" } : undefined,
       remove: remove ? { action: remove, label: "Delete" } : undefined,
@@ -115,7 +121,7 @@ export function shiftAction(keys: Keys, main: string | null): { action: string; 
 
 const PASTES = ["paste_clip", "paste_plain", "note_paste"];
 const COPIES = ["copy_path", "copy_file", "copy_clip", "copy_pretty", "answer_copy", "note_copy"];
-const KEEPS = ["note_save", "saved_add", "pin_clip"];
+const KEEPS = ["note_save", "saved_add"];
 /** A copy, a save or a pin: each is told in a small notice. */
 const copiesOrSaves = (verb: string) => COPIES.includes(verb) || KEEPS.includes(verb) || verb.startsWith("txt_");
 
@@ -139,9 +145,31 @@ export function hidesBar(action: string, hideAfterCopy: boolean): boolean {
  */
 export const noticed = (action: string, undoable: boolean) => undoable || copiesOrSaves(verbOf(action));
 
-/** The small buttons a file, folder or app row shows under the pointer. */
-export function rowButtons(i: RowItem, pinned = false): { icon: "open" | "folder" | "clipboard" | "pin"; label: string; action: string }[] {
+export interface RowButton {
+  icon: "open" | "folder" | "clipboard" | "pin" | "copy" | "more";
+  label: string;
+  /** "" runs the row's own action; "more" opens the row's small menu. */
+  action: string;
+  /** Shown greyed: it cannot be used on this row. */
+  off?: boolean;
+  /** A pin that is set. */
+  on?: boolean;
+}
+
+/** The small buttons a clip, file, folder or app row shows under the pointer. */
+export function rowButtons(i: RowItem, pinned = false, pasteOnClick = true): RowButton[] {
   const kind = kindOf(i);
+  if (kind === "clipboard") {
+    const keys = rowKeys(i);
+    if (!keys.copy) return [];
+    return [
+      { icon: "copy", label: pasteOnClick && keys.paste ? "Copy (Shift+Enter)" : "Copy (Enter)", action: keys.copy.action },
+      keys.pin
+        ? { icon: "pin", label: `${keys.pin.label} (Ctrl+D)`, action: keys.pin.action, on: keys.pin.label === "Unpin" }
+        : { icon: "pin", label: "Pictures are kept for 24 hours and cannot be pinned", action: "", off: true },
+      { icon: "more", label: "More", action: "more" },
+    ];
+  }
   if (!isFileRow(kind, i.source, i.uri) && kind !== "app") return [];
   const keys = rowKeys(i, pinned);
   return [
@@ -154,16 +182,24 @@ export function rowButtons(i: RowItem, pinned = false): { icon: "open" | "folder
 
 /** Actions after which the list on screen is out of date. */
 export const changesList = (action: string) =>
-  ["note_save", "note_delete", "timer_cancel", "delete_clip", "saved_remove", "window_minimize", "window_close"].includes(
-    verbOf(action),
-  );
+  [
+    "note_save",
+    "note_delete",
+    "timer_cancel",
+    "delete_clip",
+    "pin_clip",
+    "unpin_clip",
+    "saved_remove",
+    "window_minimize",
+    "window_close",
+  ].includes(verbOf(action));
 
 /** Actions that change the pinned list, so Home's lists are asked for again. */
 export const changesPins = (action: string) => ["saved_add", "saved_remove", "pin_up", "pin_down"].includes(action);
 
 /** Actions that say nothing when they work: what changed is on screen. */
 export const isQuiet = (action: string) =>
-  ["saved_add", "pin_up", "pin_down", "window_minimize", "window_close"].includes(action);
+  ["saved_add", "pin_up", "pin_down", "window_minimize", "window_close", "pin_clip", "unpin_clip"].includes(verbOf(action));
 
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 

@@ -91,6 +91,33 @@ export function fillFor(node: CNode, mode: ColourMode, branch: number, depth: nu
   return mix(p.folder[branch % p.folder.length], WHITE, Math.min(depth, 3) * 0.15);
 }
 
+/** How many types the short legend names before "Other". */
+export const LEGEND_TYPES = 6;
+
+/** The types that take most room in `split`, largest first; without it, the first ones. */
+export function topTypes(split?: number[]): number[] {
+  const ids = TYPES.map((_, i) => i).filter((i) => i !== OTHER_TYPE && (!split || split[i]));
+  if (split) ids.sort((a, b) => split[b] - split[a]);
+  return ids.slice(0, LEGEND_TYPES);
+}
+
+/**
+ * The short type chart: the top types keep their colour and everything else is
+ * grey, so "Other" in the legend means exactly the grey parts.
+ */
+export function shortTypes(p: Palette, split?: number[]): { palette: Palette; legend: { colour: string; label: string; size?: number }[] } {
+  const top = topTypes(split);
+  const sum = (ids: number[]) => ids.reduce((n, i) => n + (split?.[i] ?? 0), 0);
+  const rest = split && sum(TYPES.map((_, i) => i)) - sum(top);
+  return {
+    palette: { ...p, type: p.type.map((c, i) => (top.includes(i) ? c : p.grey)) },
+    legend: [
+      ...top.map((i) => ({ colour: p.type[i], label: TYPES[i], size: split?.[i] })),
+      { colour: p.grey, label: TYPES[OTHER_TYPE], size: rest },
+    ],
+  };
+}
+
 /** Legend entries for the current mode; folder colours need none. `split` gives the type entries their totals. */
 export function legend(mode: ColourMode, p: Palette, now: number, split?: number[]): { colour: string; label: string; size?: number }[] {
   if (mode === "type") {

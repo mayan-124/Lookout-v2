@@ -34,7 +34,7 @@
     type RingGeom,
     type Shape,
   } from "./chartlayout";
-  import { COLOUR_MODES, legend, palette, type ColourMode } from "./chartcolors";
+  import { legend, palette, shortTypes, type ColourMode } from "./chartcolors";
   import { selectionShape, shapePath, stepShape, type Step } from "./chartsync";
   import {
     blockPath,
@@ -58,12 +58,13 @@
     selected,
     loading = false,
     big = false,
+    filterOn = false,
+    fullLegend = false,
     query = $bindable(""),
     ondrill,
     onup,
     onselect,
     onmenu,
-    oncolours,
     onhover,
   }: {
     data: ChartData | null;
@@ -73,13 +74,16 @@
     selected: number[] | null;
     loading?: boolean;
     big?: boolean;
+    /** The treemap's name filter box is shown. */
+    filterOn?: boolean;
+    /** Every file type in the legend, not only the largest ones. */
+    fullLegend?: boolean;
     /** The treemap's name filter. */
     query?: string;
     ondrill: (id: number) => void;
     onup: () => void;
     onselect: (path: number[]) => void;
     onmenu: (path: number[], x: number, y: number) => void;
-    oncolours: (mode: ColourMode) => void;
     onhover: (detail: Detail | null) => void;
   } = $props();
 
@@ -113,10 +117,13 @@
   let pointer = $state.raw<{ x: number; y: number } | null>(null);
 
   const px = $derived(big ? 14 : 12);
-  const colourSet = $derived(palette(look.theme, look.accent));
+  const themeSet = $derived(palette(look.theme, look.accent));
+  // The short type legend greys every type it does not name.
+  const short = $derived(colours === "type" && !fullLegend ? shortTypes(themeSet, data?.root.split) : null);
+  const colourSet = $derived(short?.palette ?? themeSet);
   const marked = $derived(scene ? selectionShape(scene.shapes, selected) : { index: -1, exact: false });
   const filtered = $derived(scene?.mode === "treemap" && query.trim() ? filterShapes(scene.blocks, query) : null);
-  const keys = $derived(scene ? legend(colours, colourSet, scene.now, scene.root.split) : []);
+  const keys = $derived(scene ? (short?.legend ?? legend(colours, colourSet, scene.now, scene.root.split)) : []);
   const folderName = (n: string) => n.split("\\").filter(Boolean).pop() ?? n;
   const title = $derived(data ? folderName(data.root.name) : "");
   const hovered = $derived(hover >= 0 ? scene?.shapes[hover] : undefined);
@@ -518,15 +525,9 @@
 <svelte:document onvisibilitychange={onVisibility} />
 
 <div class="chart" class:big>
-  <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-  <div class="tools" role="toolbar" tabindex="-1" aria-label="Chart options" onkeydown={keepEnter}>
-    <div class="seg" role="group" aria-label="Color by">
-      <span class="by">Color</span>
-      {#each COLOUR_MODES as m}
-        <button class:on={colours === m.id} aria-pressed={colours === m.id} onclick={() => oncolours(m.id)}>{m.label}</button>
-      {/each}
-    </div>
-    {#if mode === "treemap"}
+  {#if filterOn && mode === "treemap"}
+    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+    <div class="tools" role="toolbar" tabindex="-1" aria-label="Chart filter" onkeydown={keepEnter}>
       <input
         type="search"
         placeholder="Filter by name"
@@ -540,18 +541,7 @@
         }}
       />
       {#if filtered}<span class="found" role="status">{filtered.count.toLocaleString()} match{filtered.count === 1 ? "" : "es"}</span>{/if}
-    {/if}
-  </div>
-  {#if mode === "ring"}
-    <p class="trail" title={data ? pathOf(hovered?.trail ?? []) : ""}>{data ? pathOf(hovered?.trail ?? []) : ""}</p>
-  {:else}
-    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-    <nav class="trail" aria-label="Chart path" onkeydown={keepEnter}>
-      {#each data?.crumbs ?? [] as c, i}
-        {#if i > 0}<span aria-hidden="true">›</span>{/if}
-        <button disabled={i === (data?.crumbs.length ?? 0) - 1} onclick={() => ondrill(c.id)}>{c.name}</button>
-      {/each}
-    </nav>
+    </div>
   {/if}
   <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
   <div
@@ -612,49 +602,9 @@
     align-items: center;
     gap: 8px;
   }
-  .seg {
-    display: flex;
-    align-items: center;
-    gap: 2px;
-  }
-  .by,
   .found {
     color: var(--muted);
     font-size: 12px;
-  }
-  .by {
-    margin-right: 4px;
-  }
-  .seg button {
-    all: unset;
-    box-sizing: border-box;
-    cursor: pointer;
-    padding: 3px 10px;
-    border: 1px solid var(--glass-border);
-    background: var(--field-bg);
-    color: var(--text-soft);
-    font-size: 12px;
-  }
-  .seg button:first-of-type {
-    border-radius: 999px 0 0 999px;
-  }
-  .seg button:last-of-type {
-    border-radius: 0 999px 999px 0;
-  }
-  .seg button:hover {
-    color: var(--text);
-    border-color: var(--hover-border);
-  }
-  .seg button.on {
-    background: var(--accent-bg);
-    border-color: var(--accent-bg);
-    color: var(--accent-on);
-    font-weight: 600;
-  }
-  .seg button:focus-visible,
-  .trail button:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 1px;
   }
   input {
     flex: 1;
@@ -667,35 +617,6 @@
     color: var(--text);
     font: inherit;
     font-size: 12px;
-  }
-  .trail {
-    margin: 0;
-    height: 18px;
-    line-height: 18px;
-    overflow: hidden;
-    white-space: nowrap;
-    text-overflow: ellipsis;
-    color: var(--text-soft);
-    font-family: var(--font-code);
-    font-size: 12px;
-  }
-  nav.trail {
-    display: flex;
-    gap: 4px;
-    height: auto;
-    overflow-x: auto;
-    padding: 2px;
-    flex: none;
-  }
-  .trail button {
-    all: unset;
-    cursor: pointer;
-    color: var(--accent-text);
-    flex: none;
-  }
-  .trail button:disabled {
-    cursor: default;
-    color: var(--text-soft);
   }
   .stage {
     position: relative;

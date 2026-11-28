@@ -157,6 +157,11 @@ fn item_for(clip: &Clip, paste: bool, rank: usize) -> Value {
         });
     }
     let kind = smart::detect(&clip.text);
+    let pin = if clip.pinned {
+        "unpin_clip"
+    } else {
+        "pin_clip"
+    };
     let mut parts: Vec<String> = Vec::new();
     if clip.pinned {
         parts.push("Pinned".into());
@@ -185,7 +190,7 @@ fn item_for(clip: &Clip, paste: bool, rank: usize) -> Value {
         "subtitle": parts.join(" · "),
         "kind": "clipboard",
         "action": enter,
-        "also": [other, "delete_clip"],
+        "also": [other, "delete_clip", pin, "paste_plain"],
         "params": {
             "clip_id": clip.id,
             "ts": clip.ts,
@@ -815,14 +820,14 @@ mod tests {
     }
 
     #[test]
-    fn pictures_are_off_by_default() {
+    fn pictures_follow_the_setting_which_is_on_by_default() {
         assert!(!keep_images_from(&Value::Null));
         assert!(!keep_images_from(&json!({"keep_images": "off"})));
         assert!(keep_images_from(&json!({"keep_images": "on"})));
         let (c, _) = setup();
         assert!(!c.shared.keep_images.load(Ordering::Acquire));
         let manifest: Value = serde_json::from_str(include_str!("../plugin.json")).unwrap();
-        assert!(!keep_images_from(&manifest["config_defaults"]));
+        assert!(keep_images_from(&manifest["config_defaults"]));
     }
 
     #[test]

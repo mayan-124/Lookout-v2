@@ -17,7 +17,7 @@
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, Once, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{CloseHandle, GlobalFree, HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
@@ -54,6 +54,11 @@ const CF_BITMAP: u32 = 2;
 const CF_DIB: u32 = 8;
 const CF_UNICODETEXT: u32 = 13;
 
+/// How long a new copy is left alone before its picture is asked for. A program
+/// may hand over a picture it has not rendered yet and then finish the copy (as
+/// OLE does); asking in between holds the clipboard, and its copy fails.
+const PICTURE_SETTLE: Duration = Duration::from_millis(300);
+
 /// Present means "do not record".
 pub const EXCLUDE_IF_PRESENT: &[&str] = &[
     "ExcludeClipboardContentFromMonitorProcessing",
@@ -72,6 +77,8 @@ pub struct WindowsClipboard {
     if_present: Vec<u32>,
     if_zero: Vec<u32>,
     png: u32,
+    /// The newest copy a picture was looked for in, and when that was first.
+    seen: Mutex<(u32, Instant)>,
 }
 
 /// Set by the listener window on every clipboard change.
@@ -189,6 +196,7 @@ impl WindowsClipboard {
             if_present: EXCLUDE_IF_PRESENT.iter().map(|n| register(n)).collect(),
             if_zero: EXCLUDE_IF_ZERO.iter().map(|n| register(n)).collect(),
             png: register("PNG"),
+            seen: Mutex::new((0, Instant::now())),
         }
     }
 
@@ -436,6 +444,17 @@ impl ClipboardIo for WindowsClipboard {
     }
 
     fn read_image(&self) -> ImageRead {
+        {
+            let seq = self.sequence();
+            let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+            if seen.0 != seq {
+                *seen = (seq, Instant::now());
+            }
+            // The watcher asks again shortly.
+            if seen.1.elapsed() < PICTURE_SETTLE {
+                return ImageRead::Busy;
+            }
+        }
         // Pixels are copied while the clipboard is open and encoded after.
         let look = || {
             Self::with_open(|| {

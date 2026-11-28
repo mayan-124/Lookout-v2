@@ -6,7 +6,6 @@
   import ThemePicker from "./ThemePicker.svelte";
   import ModePicker from "./ModePicker.svelte";
   import { modeLabel, type Feature } from "./modes";
-  import Trail from "./Trail.svelte";
   import { resetToRecommended, setAdvancedOpen, setCompactHome, setHideAfterCopy, setHideTips, setPasteOnClick, setShow, ui } from "./uistate.svelte";
   import { captureCombo } from "./hotkey";
   import { look, setGlass, setReduceMotion } from "./look.svelte";
@@ -619,7 +618,6 @@
 {/snippet}
 
 <section class="settings" aria-labelledby="priv-title">
-  <Trail path={["Home", "Settings", section === "general" ? "General" : (ADVANCED.find(([id]) => id === section)?.[1] ?? "")]} onback={requestClose} />
   <div class="layout">
     <nav class="menu" aria-label="Settings sections">
       <button class="item" class:on={section === "general"} aria-current={section === "general" ? "page" : undefined} onclick={() => (section = "general")}

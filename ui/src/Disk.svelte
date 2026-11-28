@@ -1,9 +1,17 @@
+<script lang="ts" module>
+  /** What the search row shows while the Disk view is open. */
+  export interface DiskHead {
+    title: string;
+    /** The path under the title; a part with `go` can be clicked. */
+    trail: { name: string; go?: () => void }[];
+  }
+</script>
+
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
   import { onDestroy, onMount, tick } from "svelte";
   import Chart, { type ChartData, type Detail } from "./Chart.svelte";
   import Icon from "./Icon.svelte";
-  import Trail from "./Trail.svelte";
   import { hidesBar } from "./rows";
   import { ui } from "./uistate.svelte";
   import Cleanup from "./Cleanup.svelte";
@@ -11,7 +19,7 @@
   import Preview, { type Source } from "./Preview.svelte";
   import { pv } from "./previewui.svelte";
   import { prune, type CNode } from "./chartlayout";
-  import type { ColourMode } from "./chartcolors";
+  import { COLOUR_MODES, type ColourMode } from "./chartcolors";
   import { human } from "./chartdraw";
   import { listPath } from "./chartsync";
   import { plain, plain as errorText } from "./errors";
@@ -93,7 +101,11 @@
     depth: number;
   }
 
-  let { onclose, onhide }: { onclose: () => void; onhide: () => void } = $props();
+  let {
+    onclose,
+    onhide,
+    head = $bindable(),
+  }: { onclose: () => void; onhide: () => void; head?: DiskHead } = $props();
 
   let locations: Location[] = $state([]);
   let chosen = $state("");
@@ -114,7 +126,22 @@
   let tab = $state<Tab>("tree");
   // Which page of the disk view: the scan, the clean-up list or the duplicate finder.
   let page = $state<"disk" | "cleanup" | "dupes">("disk");
-  let chartMode = $state<"ring" | "treemap">("ring");
+  // The last chart looked at is remembered on this PC.
+  const CHART_KEY = "lookout.diskchart";
+  function lastChart(): "ring" | "treemap" {
+    try {
+      return localStorage.getItem(CHART_KEY) === "treemap" ? "treemap" : "ring";
+    } catch {
+      return "ring";
+    }
+  }
+  let chartMode = $state(lastChart());
+  // The choices in "More". All off each time the view opens.
+  let filterOn = $state(false);
+  let fullLegend = $state(false);
+  let detailed = $state(false);
+  // An item picked in the chart that has no row in the list on screen.
+  let chartSel = $state.raw<number[] | null>(null);
   // Raw: the chart tree is replaced whole, never changed in place.
   let chart = $state.raw<ChartData | null>(null);
   let chartLoading = $state(false);
@@ -139,6 +166,8 @@
   let selected = $state(-1);
   let notice = $state("");
   let saved: { root: string; saved_at: number } | null = $state(null);
+  // The open "Tools" or "More" menu, and the button that opened it.
+  let drop = $state.raw<{ kind: "tools" | "more"; back: HTMLElement } | null>(null);
   // `target` and `back` are set by the chart's menu; the list's menu acts on the selected row.
   let menu: { x: number; y: number; target?: Target; back?: HTMLElement } | null = $state.raw(null);
   let menuEl: HTMLElement | undefined = $state();
@@ -150,12 +179,12 @@
   let timer: ReturnType<typeof setInterval> | undefined;
   // Per-chart expand: one pane at a time grows in place over the content area.
   let exp = $state(false);
-  let chartW = $state(330);
+  let chartW = $state(300);
   const previewSource = $derived.by<Source | null>(() => {
     if (!finished) return null;
     if (tab === "tree") {
-      const r = current();
-      return r && r.kind !== "others" ? { node: r.id } : null;
+      const node = targetId();
+      return node === null ? null : { node };
     }
     const f = shownFiles[fileSel];
     return f ? { hit: f.idx } : null;
@@ -201,6 +230,23 @@
     return out;
   });
 
+  /** The folder's ten biggest folders: the plain list. */
+  const biggest = $derived.by<Flat[]>(() =>
+    (kids.get(focus) ?? [])
+      .filter((r) => r.kind === "folder" && !removed.has(r.id))
+      .sort((a, b) => b.size_disk - a.size_disk)
+      .slice(0, 10)
+      .map((row) => ({ row, depth: 0 })),
+  );
+  /** The rows on screen: keys, the chart and the preview follow these. */
+  const list = $derived(detailed ? flat : biggest);
+  /** What keys and the preview act on: the item picked in the chart, else the list's row. */
+  function targetId(): number | null {
+    if (chartSel) return chartSel[chartSel.length - 1];
+    const r = list[selected]?.row;
+    return r && r.kind !== "others" ? r.id : null;
+  }
+
   async function load(node: number) {
     const v = await invoke<View>("disk_view", { node, sort, descending });
     kids.set(node, v.rows);
@@ -235,7 +281,8 @@
     expanded = new Set();
     kids = new Map([[node, next.rows]]);
     view = next;
-    selected = view.rows.length ? 0 : -1;
+    chartSel = null;
+    selected = list.length ? 0 : -1;
     loadChart();
   }
 
@@ -256,7 +303,19 @@
 
   function setChartMode(mode: "ring" | "treemap") {
     chartMode = mode;
+    try {
+      localStorage.setItem(CHART_KEY, mode);
+    } catch {
+      // Not remembered; the chart still changes.
+    }
     loadChart();
+  }
+
+  function setDetailed(on: boolean) {
+    cancelPick();
+    detailed = on;
+    chartSel = null;
+    selected = list.length ? 0 : -1;
   }
 
   function setColours(mode: ColourMode) {
@@ -266,7 +325,7 @@
 
   // What was moved to the Recycle Bin leaves the chart too.
   const shownChart = $derived(chart && { root: prune(chart.root, removed), crumbs: chart.crumbs });
-  const selectedPath = $derived(picking ?? listPath(flat, selected));
+  const selectedPath = $derived(picking ?? chartSel ?? listPath(list, selected));
 
   // ------------------------------------------------------------ selection sync
   let pickSeq = 0;
@@ -278,10 +337,20 @@
     tick().then(() => listEl?.querySelector<HTMLElement>(`[data-i="${selected}"]`)?.scrollIntoView({ block: "nearest" }));
   function selectRow(i: number) {
     cancelPick();
+    chartSel = null;
     selected = i;
   }
   // The chart picked an item: open the folders above it in the list, select it, scroll to it.
   async function selectPath(path: number[]) {
+    chartSel = null;
+    if (!detailed) {
+      // The plain list does not open folders: other items are held by themselves.
+      cancelPick();
+      selected = path.length === 1 ? list.findIndex((f) => f.row.id === path[0]) : -1;
+      if (selected < 0) chartSel = path;
+      else scrollToSelected();
+      return;
+    }
     const mine = ++pickSeq;
     picking = path;
     // Nothing else is selected meanwhile, so no action can hit the wrong row.
@@ -401,6 +470,7 @@
     }
     view = null;
     chart = null;
+    chartSel = null;
     removed = new Set();
     chosen = path;
     startTimer();
@@ -476,7 +546,7 @@
     expanded = new Set(expanded);
   }
 
-  const current = () => (selected >= 0 ? flat[selected]?.row : undefined);
+  const current = () => (!chartSel && selected >= 0 ? list[selected]?.row : undefined);
 
   // ------------------------------------------------------------ actions
   // Every action goes through the backend gate: prepare -> present -> run/confirm.
@@ -485,8 +555,8 @@
   type Target = { node?: number; hit?: number };
   function currentTarget(): Target | undefined {
     if (tab === "tree") {
-      const r = current();
-      return r && r.kind !== "others" ? { node: r.id } : undefined;
+      const node = targetId();
+      return node === null ? undefined : { node };
     }
     const f = shownFiles[fileSel];
     return f ? { hit: f.idx } : undefined;
@@ -543,6 +613,7 @@
       notice = d.message;
       if (action_id === "recycle") {
         if (node >= 0) {
+          if (chartSel?.includes(node)) chartSel = null;
           removed.add(node);
           removed = new Set(removed);
         }
@@ -577,22 +648,31 @@
   }
 
   const PAGES = { disk: "Disk analyzer", cleanup: "Clean up", dupes: "Duplicates" } as const;
-  const path = $derived([
-    "Home",
-    "Disk analyzer",
-    ...(page !== "disk" ? [PAGES[page]] : finished && focus !== 0 ? (view?.crumbs.slice(1).map((c) => c.name) ?? []) : []),
-  ]);
+  const LISTS = { largest: "Largest 100 files", old: "Old big files" } as const;
+  $effect(() => {
+    const crumbs = page === "disk" && finished ? (view?.crumbs ?? []) : [];
+    head = {
+      title: PAGES[page],
+      trail:
+        crumbs.length && tab !== "tree"
+          ? [{ name: LISTS[tab] }]
+          : crumbs.map((c, i) => ({ name: c.name, go: i < crumbs.length - 1 ? () => show(c.id) : undefined })),
+    };
+  });
 
-  /** One step back: from another page, from inside a folder, then to Home. */
-  function back() {
-    if (page !== "disk") page = "disk";
+  /** One step back: an open question or chart, another page or list, a folder up, then Home. */
+  export function back() {
+    if (card) dismissCard();
+    else if (exp) exp = false;
+    else if (page !== "disk") page = "disk";
+    else if (tab !== "tree") setTab("tree");
     else if (finished && focus !== 0) up();
     else onclose();
   }
 
   function select(delta: number) {
-    if (flat.length === 0) return;
-    selectRow(Math.min(flat.length - 1, Math.max(0, selected + delta)));
+    if (list.length === 0) return;
+    selectRow(Math.min(list.length - 1, Math.max(0, selected + delta)));
     scrollToSelected();
   }
 
@@ -611,6 +691,7 @@
       e.preventDefault();
       if (pv.overlay) pv.overlay = false;
       else if (menu) menu = null;
+      else if (drop) closeDrop();
       else if (exp) exp = false;
       else if (scanning) cancel();
       else back();
@@ -674,10 +755,13 @@
       select(-1);
     } else if (e.key === "ArrowRight" && row) {
       e.preventDefault();
-      if (row.kind === "folder" && !expanded.has(row.id)) toggle(row);
-    } else if (e.key === "ArrowLeft" && row) {
+      if (!detailed) {
+        if (row.has_children) show(row.id);
+      } else if (row.kind === "folder" && !expanded.has(row.id)) toggle(row);
+    } else if (e.key === "ArrowLeft") {
       e.preventDefault();
-      if (expanded.has(row.id)) toggle(row);
+      if (!detailed) up();
+      else if (row && expanded.has(row.id)) toggle(row);
     } else if (e.key === "Backspace") {
       e.preventDefault();
       up();
@@ -693,19 +777,43 @@
     chartW = Math.min(window.innerWidth - 360, Math.max(240, chartW + step));
   }
 
+  async function openDrop(kind: "tools" | "more", e: MouseEvent) {
+    e.stopPropagation();
+    menu = null;
+    if (drop?.kind === kind) {
+      drop = null;
+      return;
+    }
+    drop = { kind, back: e.currentTarget as HTMLElement };
+    await tick();
+    menuEl?.querySelector<HTMLElement>("button:not(:disabled)")?.focus({ preventScroll: true });
+  }
+  function closeDrop() {
+    drop?.back.focus();
+    drop = null;
+  }
+  /** A menu item was chosen. */
+  function choose(run: () => void) {
+    closeDrop();
+    run();
+  }
+
   function openMenuAt(e: MouseEvent) {
     e.preventDefault();
+    drop = null;
     menu = { x: Math.min(e.clientX, window.innerWidth - 190), y: Math.min(e.clientY, window.innerHeight - 190) };
   }
 
   function openMenu(e: MouseEvent, i: number) {
     e.preventDefault();
+    drop = null;
     selectRow(i);
     menu = { x: Math.min(e.clientX, window.innerWidth - 190), y: Math.min(e.clientY, window.innerHeight - 190) };
   }
 
   /** The menu with the keyboard in it; closing it gives the focus back. */
   async function openMenuFor(target: Target, x: number, y: number) {
+    drop = null;
     menu = {
       x: Math.min(x, window.innerWidth - 190),
       y: Math.min(y, window.innerHeight - 190),
@@ -719,7 +827,7 @@
     openMenuFor({ node: path[path.length - 1] }, x, y);
 
   function menuKey(e: KeyboardEvent) {
-    const items = [...(menuEl?.querySelectorAll("button") ?? [])];
+    const items = [...(menuEl?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? [])];
     const at = items.indexOf(document.activeElement as HTMLButtonElement);
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
@@ -728,6 +836,7 @@
       e.preventDefault();
       menu?.back?.focus();
       menu = null;
+      if (drop) closeDrop();
     } else if (e.key !== "Enter" && e.key !== " ") return;
     // Enter and Space press the focused item; the view's own keys stay out.
     e.stopPropagation();
@@ -759,9 +868,25 @@
   });
 
   const arrow = (c: string) => (sort === c ? (descending ? " ▼" : " ▲") : "");
+
+  // The long help, kept as tooltips.
+  const KEYS =
+    "Space preview · ↑↓ move · → go into or expand · Enter open · Ctrl+Enter go into · Backspace up · Ctrl+E show in folder · Ctrl+C copy path · Ctrl+Shift+C copy file · Del Recycle Bin · right-click for a menu";
+  const CHART_HELP =
+    "Click a folder to go into it (or scroll the wheel forward); Backspace or scroll back to go up. Right-click for a menu.";
+  const FAST_HELP = "Fast scan reads the drive's file table. Windows will ask for permission.";
+  const totalsTip = $derived.by(() => {
+    if (!view) return "";
+    const folded = view.stats.folded_folders
+      ? `Very large scan: ${view.stats.folded_folders.toLocaleString()} folders have no row of their own (their sizes are still counted in the folder above).`
+      : "";
+    return [`${human(view.total_logical)} file size · ${view.items.toLocaleString()} items.`, folded, skipNote]
+      .filter(Boolean)
+      .join(" ");
+  });
 </script>
 
-<svelte:window onkeydown={onKeydown} onclick={() => (menu = null)} />
+<svelte:window onkeydown={onKeydown} onclick={() => (menu = drop = null)} />
 <svelte:document onvisibilitychange={onVisibility} />
 
 {#snippet theChart(big: boolean)}
@@ -772,25 +897,42 @@
     selected={selectedPath}
     loading={chartLoading}
     {big}
+    {filterOn}
+    {fullLegend}
     bind:query={chartQuery}
     ondrill={(id) => show(id)}
     onup={up}
     onselect={selectPath}
     onmenu={openChartMenu}
-    oncolours={setColours}
     onhover={(d) => (detail = d)}
   />
 {/snippet}
 
 {#snippet detailLine()}
-  <p class="keys detail">
+  <p class="keys detail" title={detail?.path}>
     {#if detail}
       <strong>{detail.name}</strong> · {human(detail.size)} · {detail.share.toFixed(detail.share < 10 ? 1 : 0)}% ·
       {detail.items.toLocaleString()} item{detail.items === 1 ? "" : "s"}{detail.modified ? ` · modified ${when(detail.modified)}` : ""}
-    {:else}
-      Click a folder to go into it (or scroll the wheel forward); Backspace or scroll back to go up. Right-click for a menu.
     {/if}
   </p>
+{/snippet}
+
+{#snippet chartToggle()}
+  <div class="toggle" role="group" aria-label="Chart type" title={CHART_HELP}>
+    <button class:on={chartMode === "ring"} aria-pressed={chartMode === "ring"} onclick={() => setChartMode("ring")}>Ring</button>
+    <button class:on={chartMode === "treemap"} aria-pressed={chartMode === "treemap"} onclick={() => setChartMode("treemap")}>Treemap</button>
+  </div>
+{/snippet}
+
+{#snippet item(label: string, run: () => void, checked?: boolean, disabled?: boolean, tip?: string)}
+  <button
+    type="button"
+    role={checked === undefined ? "menuitem" : "menuitemcheckbox"}
+    aria-checked={checked}
+    {disabled}
+    title={tip}
+    onclick={() => choose(run)}><span class="tick" aria-hidden="true">{checked ? "✓" : ""}</span>{label}</button
+  >
 {/snippet}
 
 {#snippet expandBtn()}
@@ -800,67 +942,75 @@
 {/snippet}
 
 <section class="disk" class:covered={!!card || exp} aria-label="Disk analyzer" bind:this={pageEl}>
-  <header>
-    <h2>Disk analyzer</h2>
-    <span class="hint">Scans only when you press Scan. Closing this view frees the data.</span>
-  </header>
-
-  <Trail {path} onback={back} />
-
-  <div class="tabs pages" role="tablist" aria-label="Disk tools">
-    <button role="tab" aria-selected={page === "disk"} class:on={page === "disk"} onclick={() => (page = "disk")}>Disk analyzer</button>
-    <button role="tab" aria-selected={page === "cleanup"} class:on={page === "cleanup"} onclick={() => (page = "cleanup")}>Clean up</button>
-    <button role="tab" aria-selected={page === "dupes"} class:on={page === "dupes"} onclick={() => (page = "dupes")}>Duplicates</button>
+  <div class="controls">
+    {#if page === "disk"}
+      <select bind:value={chosen} disabled={scanning} aria-label="Location">
+        {#each locations as l}<option value={l.path}>{l.label} — {l.path}</option>{/each}
+        {#if chosen && !locations.some((l) => l.path === chosen)}<option value={chosen}>{chosen}</option>{/if}
+      </select>
+      <button class="ibtn" type="button" title="Choose folder…" aria-label="Choose folder" onclick={pickFolder} disabled={scanning}>
+        <Icon name="folder" />
+      </button>
+      {#if scanning}
+        <button class="btn" onclick={cancel}>Cancel</button>
+      {:else}
+        <button
+          bind:this={scanButton}
+          class="btn primary"
+          title="Scans only when you press this (F5). Closing this view frees the data."
+          onclick={() => scan(chosen)}
+          disabled={!chosen}>{finished && chosen === progress?.root ? "Rescan" : "Scan"}</button
+        >
+      {/if}
+    {/if}
+    {#if page === "disk" && scanning && progress}
+      <span class="status progress" role="status" title={progress.current}>
+        {progress.paused ? "Paused until Lookout is resumed ·" : "Scanning…"}
+        {progress.files.toLocaleString()} files · {human(progress.bytes)}
+        {#if progress.unreadable}· {progress.unreadable.toLocaleString()} can't read{/if}
+      </span>
+    {:else}
+      <span class="progress"></span>
+    {/if}
+    <button class="btn small" type="button" aria-haspopup="menu" aria-expanded={drop?.kind === "tools"} onclick={(e) => openDrop("tools", e)}>Tools ▾</button>
+    {#if page === "disk"}
+      <button class="btn small" type="button" aria-haspopup="menu" aria-expanded={drop?.kind === "more"} onclick={(e) => openDrop("more", e)}>More ▾</button>
+    {/if}
   </div>
+
+  {#if drop}
+    <div class="ctxmenu drop" role="menu" tabindex="-1" bind:this={menuEl} onkeydown={menuKey}>
+      {#if drop.kind === "tools"}
+        {#each Object.entries(PAGES) as [id, name]}
+          {@render item(name, () => (page = id as typeof page), page === id)}
+        {/each}
+      {:else}
+        {@render item("Fast scan (admin)", () => scan(chosen, true), undefined, scanning || !chosen || !fast.available, fast.available ? FAST_HELP : fast.reason)}
+        {@render item("Low impact", () => (lowImpact = !lowImpact), lowImpact, scanning, "Slower, but lighter on your PC")}
+        <hr />
+        {#each COLOUR_MODES as m}
+          {@render item(`Colour by ${m.label.toLowerCase()}`, () => setColours(m.id), colours === m.id)}
+        {/each}
+        {@render item("Detailed legend", () => (fullLegend = !fullLegend), fullLegend, colours !== "type", "Every file type, when colouring by type")}
+        {@render item("Filter by name", () => { filterOn = !filterOn; chartQuery = ""; }, filterOn, chartMode !== "treemap", "Filters the treemap")}
+        <hr />
+        {@render item("All files and folders", () => { setTab("tree"); setDetailed(!detailed); }, detailed, !finished, "The detailed list, with sorting and folders that open in place")}
+        {@render item("Largest 100 files", () => setTab(tab === "largest" ? "tree" : "largest"), tab === "largest", !finished)}
+        {@render item("Old big files", () => setTab(tab === "old" ? "tree" : "old"), tab === "old", !finished)}
+        <hr />
+        {@render item("Save this scan", save, undefined, !finished || !!progress?.saved_at, "Kept encrypted on this PC")}
+        {#if saved}
+          {@render item(`Open saved scan (${when(saved.saved_at)})`, loadSaved, undefined, scanning, saved.root)}
+          {@render item("Delete saved scan", forgetSaved, undefined, scanning)}
+        {/if}
+      {/if}
+    </div>
+  {/if}
 
   {#if page === "disk"}
 
-  <div class="picker">
-    <select bind:value={chosen} disabled={scanning} aria-label="Location">
-      {#each locations as l}<option value={l.path}>{l.label} — {l.path}</option>{/each}
-      {#if chosen && !locations.some((l) => l.path === chosen)}<option value={chosen}>{chosen}</option>{/if}
-    </select>
-    <button class="btn" onclick={pickFolder} disabled={scanning}>Choose folder…</button>
-    <span class="low" title="Slower, but lighter on your PC">
-      <label class="switch">
-        <input type="checkbox" role="switch" aria-label="Gentle" bind:checked={lowImpact} disabled={scanning} />
-        <span class="track"></span>
-      </label>
-      Gentle
-    </span>
-    {#if scanning}
-      <button class="btn" onclick={cancel}>Cancel</button>
-    {:else}
-      <button bind:this={scanButton} class="btn primary" onclick={() => scan(chosen)} disabled={!chosen}>
-        {finished ? "Scan again" : "Scan"}{#if finished}<kbd>F5</kbd>{/if}
-      </button>
-      <button
-        class="btn"
-        onclick={() => scan(chosen, true)}
-        disabled={!chosen || !fast.available}
-        title={fast.available ? "Fast scan reads the drive's file table. Windows will ask for permission." : fast.reason}
-      >Fast scan (admin)</button>
-    {/if}
-    {#if finished && !progress?.saved_at}<button class="btn" onclick={save}>Save</button>{/if}
-    {#if saved && !scanning}
-      <button class="btn" onclick={loadSaved} title={saved.root}>Open saved ({when(saved.saved_at)})</button>
-      <button class="btn" onclick={forgetSaved}>Delete saved scan</button>
-    {/if}
-  </div>
-
-  <p class="status">
-    {#if fast.available || !chosen}Fast scan reads the drive's file table. Windows will ask for permission.{:else}Fast scan is off here: {fast.reason}{/if}
-  </p>
-
-  {#if scanning && progress}
-    <p class="status" role="status">
-      {#if progress.paused}Paused: the scan waits until Lookout is resumed.{:else}Scanning…{/if}
-      {progress.files.toLocaleString()} files · {progress.folders.toLocaleString()} folders ·
-      {human(progress.bytes)}
-      {#if progress.unreadable}· {progress.unreadable.toLocaleString()} can't read{/if}
-      <span class="cur">{progress.current}</span>
-    </p>
-  {:else if progress?.state === "cancelled"}
+  {#if lowImpact}<p class="status one">Low impact is on: scans are slower and lighter.</p>{/if}
+  {#if progress?.state === "cancelled"}
     <p class="status">Scan cancelled and nothing was kept. Press Scan to start again.</p>
   {:else if progress?.state === "failed"}
     <p class="status warn" role="alert">{progress.message ? plain(progress.message) : "That location could not be scanned. Choose another one."}</p>
@@ -869,29 +1019,9 @@
 
   {#if finished && view}
     {#if progress?.saved_at}
-      <p class="status">Saved scan from {when(progress.saved_at)}. Scan again for current sizes.</p>
+      <p class="status one">Saved scan from {when(progress.saved_at)}. Scan again for current sizes.</p>
     {/if}
-    <nav class="crumbs" aria-label="Path">
-      {#each view.crumbs as c, i}
-        {#if i > 0}<span>›</span>{/if}
-        <button class="crumb" onclick={() => show(c.id)}>{c.name}</button>
-      {/each}
-      <span class="total">{human(view.total_disk)} used · {human(view.total_logical)} file size · {view.items.toLocaleString()} items</span>
-    </nav>
-    {#if view.stats.folded_folders > 0}
-      <p class="status">
-        Very large scan: {view.stats.folded_folders.toLocaleString()} folders have no row of their own
-        (their sizes are still counted in the folder above).
-      </p>
-    {/if}
-    {#if systemLine}<p class="warning" role="note">{systemLine}</p>{/if}
-    {#if skipNote}<p class="warning" role="note">{skipNote}</p>{/if}
-
-    <div class="tabs" role="tablist">
-      <button role="tab" aria-selected={tab === "tree"} class:on={tab === "tree"} onclick={() => setTab("tree")}>Folders</button>
-      <button role="tab" aria-selected={tab === "largest"} class:on={tab === "largest"} onclick={() => setTab("largest")}>Largest 100 files</button>
-      <button role="tab" aria-selected={tab === "old"} class:on={tab === "old"} onclick={() => setTab("old")}>Old big files</button>
-    </div>
+    {#if systemLine && tab === "tree"}<p class="warning one" role="note" title={systemLine}>{systemLine}</p>{/if}
 
     {#if tab === "old"}
       <div class="picker">
@@ -914,7 +1044,7 @@
       {#if files.note}<p class="warning" role="note">{files.note}</p>{/if}
       <div class="split" style:grid-template-columns={`minmax(0, 1fr) 6px ${chartW}px`}>
       <div class="left">
-      <div class="head files" role="row">
+      <div class="head files" role="row" title={KEYS}>
         <span>Name</span><span>Folder</span><span class="c-size">Space used</span><span class="c-mod">Modified</span>
       </div>
       <ul class="rows" role="listbox" aria-label="Files">
@@ -942,10 +1072,42 @@
       <div class="grip" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize with the Left and Right keys" aria-valuenow={chartW} onpointerdown={dragSplit} onkeydown={splitKey}></div>
       <aside class="chartpane"><Preview source={previewSource} /></aside>
       </div>
-      <p class="keys"><kbd>Space</kbd> preview · <kbd>↑↓</kbd> move · <kbd>Enter</kbd> open · <kbd>Ctrl+E</kbd> show in folder · <kbd>Ctrl+C</kbd> copy path · <kbd>Ctrl+Shift+C</kbd> copy file · <kbd>Del</kbd> Recycle Bin · right-click for a menu</p>
     {:else}
     <div class="split" style:grid-template-columns={`minmax(0, 1fr) 6px ${chartW}px`}>
     <div class="left">
+    <div class="bighead" title={KEYS}>
+      <span class="label-caps">{detailed ? "All files and folders" : "Biggest folders"}</span>
+      <span class="total" title={totalsTip}>{human(view.total_disk)} used</span>
+    </div>
+    {#if !detailed}
+      <ul class="rows" role="listbox" aria-label="Biggest folders" bind:this={listEl}>
+        {#each biggest as f, i (f.row.id)}
+          <li
+            role="option"
+            class="bigrow tablerow"
+            aria-selected={i === selected}
+            class:selected={i === selected}
+            data-i={i}
+            onclick={(e) => {
+              selectRow(i);
+              // The second click of a double click would land in the next folder.
+              if (e.detail < 2 && f.row.has_children) show(f.row.id);
+            }}
+            oncontextmenu={(e) => openMenu(e, i)}
+            onkeydown={() => {}}
+          >
+            <span class="c-name"><span class="icon"><Icon name="folder" /></span><span class="nm">{f.row.name}</span></span>
+            <span class="bar"><span class="fill" style:width={`${f.row.percent}%`}></span></span>
+            <span class="c-size">
+              {#if f.row.unreadable}<em class="bad">can't read</em>
+              {:else if f.row.link}<em>not scanned</em>
+              {:else}{f.row.partial ? "≥ " : ""}{human(f.row.size_disk)}{/if}
+            </span>
+          </li>
+        {/each}
+        {#if biggest.length === 0}<li class="none">No folders in here. Press Backspace to go up, or turn on "All files and folders" in More.</li>{/if}
+      </ul>
+    {:else}
     <div class="head" role="row">
       <button class="c-name" onclick={() => setSort("name")}>Name{arrow("name")}</button>
       <span class="c-bar">Share of folder</span>
@@ -993,15 +1155,13 @@
       {/each}
       {#if flat.length === 0}<li class="none">This folder is empty. Press Backspace to go up.</li>{/if}
     </ul>
+    {/if}
     </div>
     <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
       <div class="grip" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize with the Left and Right keys" aria-valuenow={chartW} onpointerdown={dragSplit} onkeydown={splitKey}></div>
     <aside class="chartpane" aria-label="Chart">
       <div class="pbar" data-tauri-drag-region>
-        <div class="toggle" role="group" aria-label="Chart type">
-          <button class:on={chartMode === "ring"} aria-pressed={chartMode === "ring"} onclick={() => setChartMode("ring")}>Ring</button>
-          <button class:on={chartMode === "treemap"} aria-pressed={chartMode === "treemap"} onclick={() => setChartMode("treemap")}>Treemap</button>
-        </div>
+        {@render chartToggle()}
         {@render expandBtn()}
       </div>
       <!-- One chart at a time: none stays behind the expanded one. -->
@@ -1009,14 +1169,10 @@
         {@render theChart(false)}
         {@render detailLine()}
       {/if}
-      <Preview source={previewSource} />
+      <!-- The plain view keeps only the large preview that Space opens. -->
+      <Preview source={previewSource} quiet={!detailed} />
     </aside>
     </div>
-    <p class="keys">
-      <kbd>Space</kbd> preview · <kbd>↑↓</kbd> move · <kbd>→←</kbd> expand · <kbd>Enter</kbd> open · <kbd>Ctrl+Enter</kbd> go into ·
-      <kbd>Backspace</kbd> up · <kbd>Ctrl+E</kbd> show in folder · <kbd>Ctrl+C</kbd> copy path · <kbd>Ctrl+Shift+C</kbd> copy file ·
-      <kbd>Del</kbd> Recycle Bin · right-click for a menu
-    </p>
     {/if}
   {/if}
 
@@ -1025,10 +1181,7 @@
     <div class="lbback" onclick={() => (exp = false)}>
       <div class="lbox" role="dialog" tabindex="-1" aria-label="Chart" onclick={(e) => { e.stopPropagation(); menu = null; }}>
         <div class="lbbar">
-          <div class="toggle" role="group" aria-label="Chart type">
-            <button class:on={chartMode === "ring"} aria-pressed={chartMode === "ring"} onclick={() => setChartMode("ring")}>Ring</button>
-            <button class:on={chartMode === "treemap"} aria-pressed={chartMode === "treemap"} onclick={() => setChartMode("treemap")}>Treemap</button>
-          </div>
+          {@render chartToggle()}
           <span class="lbtitle">{crumbTitle}</span>
           <button class="xbtn" type="button" data-no-drag aria-label="Close" title="Close (Esc)" onclick={() => (exp = false)}>
             <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9" /></svg>
@@ -1094,19 +1247,103 @@
   .disk.covered {
     overflow: hidden;
   }
-  header {
+  .controls {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .controls select {
+    flex: 0 1 280px;
+    min-width: 120px;
+  }
+  .progress {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .ibtn {
+    all: unset;
+    box-sizing: border-box;
+    flex: none;
+    width: 30px;
+    height: 30px;
+    display: grid;
+    place-items: center;
+    border-radius: 8px;
+    border: 1px solid var(--glass-border);
+    background: var(--field-bg);
+    color: var(--text-soft);
+    cursor: pointer;
+  }
+  .ibtn:hover {
+    color: var(--text);
+    border-color: var(--hover-border);
+  }
+  .ibtn:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  .ibtn:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+  .ctxmenu.drop {
+    position: absolute;
+    top: 48px;
+    right: 16px;
+    left: auto;
+    max-height: calc(100% - 56px);
+    overflow-y: auto;
+    z-index: 30;
+  }
+  .drop button {
+    flex: none;
+  }
+  .drop button:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+  .drop hr {
+    width: 100%;
+    margin: 3px 0;
+    border: 0;
+    border-top: 1px solid var(--border);
+  }
+  .tick {
+    display: inline-block;
+    width: 16px;
+  }
+  .one {
+    flex: none;
+    margin: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .bighead {
     display: flex;
     align-items: baseline;
-    gap: 12px;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 4px 8px;
   }
-  h2 {
-    margin: 0;
-    font-size: 20px;
-    font-weight: 600;
+  li.bigrow {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 110px 84px;
+    align-items: center;
+    gap: 10px;
+    padding: 6px 8px;
+    cursor: pointer;
   }
-  header .hint {
-    flex: 1;
-    margin: 0;
+  li.bigrow:hover {
+    background: var(--accent-soft);
+  }
+  li.bigrow .bar {
+    flex: none;
   }
   .picker {
     display: flex;
@@ -1124,12 +1361,10 @@
     gap: 8px;
     color: var(--text-soft);
   }
-  .tabs,
   .toggle {
     display: flex;
     gap: 6px;
   }
-  .tabs button,
   .toggle button {
     all: unset;
     box-sizing: border-box;
@@ -1141,19 +1376,16 @@
     color: var(--text-soft);
     font-size: 13px;
   }
-  .tabs button:hover,
   .toggle button:hover {
     color: var(--text);
     border-color: var(--hover-border);
   }
-  .tabs button.on,
   .toggle button.on {
     background: var(--accent-bg);
     border-color: var(--accent-bg);
     color: var(--accent-on);
     font-weight: 600;
   }
-  .tabs button:focus-visible,
   .toggle button:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
@@ -1185,10 +1417,6 @@
   .split {
     position: relative;
     overflow: hidden;
-  }
-  .disk > .keys {
-    flex: none;
-    padding-top: 4px;
   }
   .left { grid-column: 1; }
   .grip { grid-column: 2; }
@@ -1223,7 +1451,7 @@
     outline-offset: 2px;
   }
   .detail {
-    min-height: 3em;
+    min-height: 1.5em;
     overflow-wrap: anywhere;
   }
   .detail strong {
@@ -1321,34 +1549,7 @@
   .status.warn {
     color: var(--danger);
   }
-  .cur {
-    display: block;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    color: var(--muted);
-    font-family: var(--font-code);
-    font-size: 12px;
-  }
-  .crumbs {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    flex-wrap: wrap;
-  }
-  .crumb {
-    all: unset;
-    cursor: pointer;
-    color: var(--accent-text);
-    font-family: var(--font-code);
-    font-size: 13px;
-  }
-  .crumb:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
-  }
   .total {
-    margin-left: auto;
     color: var(--text-soft);
     font-family: var(--font-code);
     font-size: 12px;

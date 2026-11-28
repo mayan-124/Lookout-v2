@@ -38,7 +38,7 @@ export const DAILY: readonly Offer[] = [
     id: CLIPBOARD_ID,
     name: "Clipboard",
     what: "Find text you copied before.",
-    privacy: "Kept encrypted on this PC for 7 days. Secrets are masked when detected, which can miss some.",
+    privacy: "Kept encrypted on this PC for 7 days. Secrets are masked when detected, which can miss some. Pictures: the last 20, for 24 hours.",
   },
 ];
 
