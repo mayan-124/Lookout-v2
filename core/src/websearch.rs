@@ -1,7 +1,8 @@
 //! Web search: "g words" or "search the web for words" gives one result that
 //! opens the chosen engine's results page in the default browser, through the
-//! `open_url` action. Off until an engine is chosen in Settings. Nothing is
-//! sent while typing: this only writes an address. Text that looks like a
+//! `open_url` action. Off until an engine is chosen in Settings; until then a
+//! search command gives one row that leads there. Nothing is sent while
+//! typing: this only writes an address. Text that looks like a
 //! secret is never put in one.
 
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -20,6 +21,9 @@ pub const SOURCE: &str = "websearch";
 /// Longer text is pasted content, not a search.
 const MAX_CHARS: usize = 200;
 const COMMANDS: [&str; 2] = ["g ", "search the web for "];
+/// The row shown while no engine is chosen; the bar opens Settings for it.
+const CHOOSE_KIND: &str = "websearch_setup";
+const CHOOSE_ENGINE: &str = "choose_engine";
 /// First words Lookout answers itself: no fallback for them.
 const OWN_WORDS: &[&str] = &[
     "help", "kill", "timer", "timers", "note", "notes", "disk", "settings", "setup",
@@ -115,6 +119,22 @@ fn row(engine: SearchEngine, words: &str) -> Option<Item> {
     Some(item)
 }
 
+/// Shown for a search command while off. It holds none of the typed words.
+fn choose_row() -> Item {
+    let mut item = Item::new(
+        "websearch:choose",
+        Kind::Custom(CHOOSE_KIND.into()),
+        "Choose a search engine to use web search",
+        SOURCE,
+    );
+    item.subtitle = Some("Opens Settings".into());
+    item.score = ANSWER_SCORE;
+    item.score_features.match_quality = 1.0;
+    item.metadata
+        .insert("default_action".into(), CHOOSE_ENGINE.into());
+    item
+}
+
 /// Text that is words alone: no filter, search command, path or address.
 pub(crate) fn plain_words(q: &ParsedQuery) -> bool {
     !(q.kind.is_some()
@@ -154,7 +174,14 @@ impl Source for WebSearchSource {
         if q.kind.is_some() {
             return;
         }
-        if let Some(item) = command(&q.raw).and_then(|w| row(self.choice.get(), w)) {
+        let Some(words) = command(&q.raw) else {
+            return;
+        };
+        let item = match self.choice.get() {
+            SearchEngine::Off => Some(choose_row()),
+            engine => row(engine, words),
+        };
+        if let Some(item) = item {
             emit(vec![item]);
         }
     }
@@ -228,7 +255,7 @@ mod tests {
     }
 
     #[test]
-    fn each_engine_has_its_own_address_and_off_gives_nothing() {
+    fn each_engine_has_its_own_address_and_off_has_none() {
         let url = |e| {
             ask(&source(e), "g cats")
                 .first()
@@ -245,6 +272,22 @@ mod tests {
         );
         assert!(fallback(&source(SearchEngine::Off), "cats").is_none());
         assert_eq!(SearchEngine::default(), SearchEngine::Off);
+    }
+
+    #[test]
+    fn off_offers_to_choose_an_engine_and_keeps_the_words_out() {
+        let src = source(SearchEngine::Off);
+        for text in ["g zebra", "Search The Web For zebra"] {
+            let hit = ask(&src, text);
+            assert_eq!(hit.len(), 1, "{text}");
+            assert_eq!(hit[0].title, "Choose a search engine to use web search");
+            assert_eq!(hit[0].metadata["default_action"], CHOOSE_ENGINE);
+            assert!(hit[0].uri.is_none());
+            assert!(!serde_json::to_string(&hit[0]).unwrap().contains("zebra"));
+        }
+        for text in ["zebra", "g ", "search the web for "] {
+            assert!(ask(&src, text).is_empty(), "{text:?}");
+        }
     }
 
     #[test]

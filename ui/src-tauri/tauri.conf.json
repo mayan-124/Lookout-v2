@@ -42,6 +42,7 @@
       "icons/icon.ico"
     ],
     "publisher": "Lookout",
+    "copyright": "mayan-124",
     "shortDescription": "Local-first command bar for Windows",
     "windows": {
       "nsis": {

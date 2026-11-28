@@ -496,7 +496,7 @@
     setInput(text);
     pending = { generation, find, missing };
   }
-  let settingsStart: "general" | "appearance" | "privacy" = $state("general");
+  let settingsStart: "general" | "appearance" | "privacy" | "websearch" = $state("general");
   function openSettings(start: typeof settingsStart) {
     disk = false;
     earlier = null;
@@ -896,6 +896,10 @@
     const suggested = actionOf(item);
     if (suggested) {
       runAction(suggested);
+      return;
+    }
+    if (action === "choose_engine") {
+      openSettings("websearch");
       return;
     }
     // The words that found a window come from its title: they are not kept.
@@ -1354,7 +1358,7 @@
     if (k === "time_answer") return "clock";
     if (k.startsWith("note")) return "note";
     if (k === "quickkey_missing" || k === "path" || k === "answer_info") return "warn";
-    if (k === "url") return "globe";
+    if (k === "url" || k === "websearch_setup") return "globe";
     if (k === "system") return /dark mode/i.test(i.title) ? "moon" : /light mode/i.test(i.title) ? "sun" : "gear";
     if ((k === "folder" || k === "file") && i.uri?.startsWith("\\\\")) return "network";
     if (k === "app" || k === "window") return "app";
@@ -1504,6 +1508,7 @@
     copy_clip: "Copy",
     kill_port: "Stop…",
     open_url: "Open",
+    choose_engine: "Open Settings",
     system_page: "Open",
     system_theme: "Switch",
     system_lock: "Lock",

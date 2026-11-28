@@ -219,7 +219,7 @@
     onclose,
     onsetup,
     start = "general",
-  }: { onclose: () => void; onsetup: () => void; start?: "general" | "appearance" | "privacy" } = $props();
+  }: { onclose: () => void; onsetup: () => void; start?: "general" | "appearance" | "privacy" | "websearch" } = $props();
 
   let skipList: string[] = $state([]);
   invoke<string[]>("skip_list").then((l) => (skipList = l)).catch(() => {});
@@ -237,6 +237,7 @@
   let speed: "gentle" | "balanced" | "fast" = $state("balanced");
   let first: HTMLButtonElement | undefined = $state();
   let appearanceCard: HTMLDivElement | undefined = $state();
+  let webCard: HTMLDivElement | undefined = $state();
 
   // Chosen folders that cannot be reached right now: kept, and flagged.
   let missing: string[] = $state([]);
@@ -311,6 +312,10 @@
     if (start === "privacy") {
       section = "privacy";
       choose(setAdvancedOpen(true));
+    } else if (start === "websearch") {
+      await tick();
+      webCard?.scrollIntoView({ block: "start" });
+      webCard?.querySelector("select")?.focus({ preventScroll: true });
     } else if (start === "appearance") {
       await tick();
       appearanceCard?.scrollIntoView({ block: "start" });
@@ -689,7 +694,7 @@
             {#if info?.pause_hotkey}<kbd>{info.pause_hotkey}</kbd>{/if}
           </div>
         </div>
-        <div class="scard">
+        <div class="scard" bind:this={webCard}>
           <h3 class="stitle">Web search</h3>
           <label class="field">
             {@render field("Search engine", "Type g and your words. Nothing is sent until you press Enter.")}
