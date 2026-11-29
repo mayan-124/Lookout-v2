@@ -1,7 +1,8 @@
 //! Browser bookmarks in normal search, off until turned on in Settings.
 //!
-//! Read-only. Chromium browsers keep a `Bookmarks` JSON file per profile.
-//! Firefox keeps bookmarks in `places.sqlite`, which also holds history: it is
+//! Read-only. Chromium browsers keep a `Bookmarks` JSON file per profile;
+//! Chrome and Edge may keep a second one, `AccountBookmarks`, for the ones that
+//! belong to the signed-in account only. Firefox keeps bookmarks in `places.sqlite`, which also holds history: it is
 //! copied to a temporary file, only the bookmark rows are read, and the copy is
 //! deleted. History, cookies and passwords are never read.
 //!
@@ -48,6 +49,8 @@ const FIREFOX_PAUSE: Duration = Duration::from_secs(60);
 /// A file that could not be read is tried again after this long.
 const RETRY: Duration = Duration::from_secs(30);
 const MAX_FILE: u64 = 64 * 1024 * 1024;
+/// The signed-in account's own bookmarks, in the same format as `Bookmarks`.
+const ACCOUNT_FILE: &str = "AccountBookmarks";
 
 /// What the user chose: the master switch, and the browsers unticked.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -202,8 +205,14 @@ impl Places {
 
     /// The bookmark files of every profile; a profile without one is left out.
     fn files(&self, browser: Browser) -> Result<Vec<Found>, Unreadable> {
-        let (dirs, name) = match self.chromium_root(browser) {
-            Some(root) => (folders(&root)?, "Bookmarks"),
+        let (dirs, names): (Vec<PathBuf>, &[&str]) = match self.chromium_root(browser) {
+            Some(root) => {
+                let names: &[&str] = match browser {
+                    Browser::Chrome | Browser::Edge => &["Bookmarks", ACCOUNT_FILE],
+                    _ => &["Bookmarks"],
+                };
+                (folders(&root)?, names)
+            }
             None if browser == Browser::Firefox => {
                 let mut dirs = BTreeSet::new();
                 for root in self.firefox_roots() {
@@ -217,19 +226,18 @@ impl Places {
                         );
                     }
                 }
-                (dirs.into_iter().collect(), "places.sqlite")
+                (dirs.into_iter().collect(), &["places.sqlite"])
             }
             None => return Ok(Vec::new()),
         };
         Ok(dirs
-            .into_iter()
-            .filter_map(|dir| {
-                let path = dir.join(name);
-                // One that cannot even be looked at is kept, so it is reported.
-                (!matches!(path.try_exists(), Ok(false))).then(|| Found {
-                    profile: file_name(&dir),
-                    path,
-                })
+            .iter()
+            .flat_map(|dir| names.iter().map(move |name| (dir, dir.join(name))))
+            // One that cannot even be looked at is kept, so it is reported.
+            .filter(|(_, path)| !matches!(path.try_exists(), Ok(false)))
+            .map(|(dir, path)| Found {
+                profile: file_name(dir),
+                path,
             })
             .collect())
     }
@@ -415,20 +423,39 @@ struct State {
     files: Vec<FileState>,
     all: Arc<Vec<Arc<Held>>>,
     checked: Option<Instant>,
+    /// The files of the present choice have been read.
+    read: bool,
 }
 
 impl State {
-    /// One list, without the same bookmark twice (synced profiles).
+    /// One list, without the same bookmark twice (synced profiles). A
+    /// profile's account file adds only addresses its `Bookmarks` file lacks.
     fn rebuild(&mut self) {
+        let account = |f: &FileState| f.path.ends_with(ACCOUNT_FILE);
+        let mut in_profile: HashSet<(Option<&Path>, &str)> = self
+            .files
+            .iter()
+            .filter(|f| !account(f))
+            .flat_map(|f| {
+                f.entries
+                    .iter()
+                    .map(|h| (f.path.parent(), h.mark.url.as_str()))
+            })
+            .collect();
         let mut seen = HashSet::new();
-        self.all = Arc::new(
-            self.files
-                .iter()
-                .flat_map(|f| &f.entries)
-                .filter(|h| seen.insert((h.mark.url.as_str(), h.mark.title.as_str())))
-                .cloned()
-                .collect(),
-        );
+        let mut all = Vec::new();
+        for f in &self.files {
+            for h in &f.entries {
+                let url = h.mark.url.as_str();
+                if account(f) && !in_profile.insert((f.path.parent(), url)) {
+                    continue;
+                }
+                if seen.insert((url, h.mark.title.as_str())) {
+                    all.push(h.clone());
+                }
+            }
+        }
+        self.all = Arc::new(all);
     }
 }
 
@@ -448,6 +475,20 @@ pub struct Report {
     pub browsers: Vec<BrowserTick>,
     /// One line about what could not be read.
     pub problem: Option<String>,
+    /// One line about ticked browsers that were read and hold no bookmarks.
+    pub note: Option<String>,
+}
+
+fn nothing_found(names: &[&str]) -> Option<String> {
+    let (last, others) = names.split_last()?;
+    let (list, profile) = if others.is_empty() {
+        ((*last).to_owned(), *last)
+    } else {
+        (format!("{} and {last}", others.join(", ")), "browser")
+    };
+    Some(format!(
+        "No bookmarks found in {list}. Sign-in bookmarks need the {profile} profile to be on this PC."
+    ))
 }
 
 /// The bookmarks in memory, and the addresses waiting for an action.
@@ -493,6 +534,7 @@ impl Bookmarks {
             s.choice = choice.clone();
             s.generation += 1;
             s.checked = None;
+            s.read = false;
             s.files
                 .retain(|f| choice.on && !choice.skip.iter().any(|x| x == f.browser.id()));
             s.rebuild();
@@ -582,6 +624,7 @@ impl Bookmarks {
             let mut s = lock(&self.state);
             if s.generation == generation {
                 s.files = files;
+                s.read = true;
                 s.rebuild();
             } else {
                 drop(files);
@@ -628,16 +671,33 @@ impl Bookmarks {
 
     pub fn report(&self) -> Report {
         let s = lock(&self.state);
-        let browsers = Browser::ALL
+        let found: Vec<Browser> = Browser::ALL
             .into_iter()
             .filter(|b| self.places.found(*b))
-            .map(|b| BrowserTick {
+            .collect();
+        let ticked = |b: Browser| !s.choice.skip.iter().any(|x| x == b.id());
+        // One that could not be read has its own line.
+        let empty: Vec<&str> = found
+            .iter()
+            .copied()
+            .filter(|&b| s.choice.on && s.read && ticked(b))
+            .filter(|&b| {
+                s.files
+                    .iter()
+                    .filter(|f| f.browser == b)
+                    .all(|f| !f.failed && f.entries.is_empty())
+            })
+            .map(Browser::name)
+            .collect();
+        let browsers = found
+            .iter()
+            .map(|&b| BrowserTick {
                 id: b.id(),
                 name: b.name(),
-                ticked: !s.choice.skip.iter().any(|x| x == b.id()),
+                ticked: ticked(b),
             })
             .collect();
-        let failed: Vec<String> = s
+        let mut failed: Vec<String> = s
             .files
             .iter()
             .filter(|f| f.failed)
@@ -646,11 +706,14 @@ impl Bookmarks {
                 p => format!("{} ({p})", f.browser.name()),
             })
             .collect();
+        // Both of a profile's files may have failed: it is named once.
+        failed.dedup();
         Report {
             on: s.choice.on,
             browsers,
             problem: (!failed.is_empty())
                 .then(|| format!("Could not read bookmarks from {}.", failed.join(", "))),
+            note: nothing_found(&empty),
         }
     }
 
@@ -959,6 +1022,45 @@ mod tests {
                 named("Tracker", "http://localhost:8080/issues?q=1", "Work"),
                 named("example.com", "https://www.example.com/a", "Bookmarks bar"),
             ]
+        );
+    }
+
+    /// An account-only file: one address `CHROME` has too, and one it lacks.
+    const ACCOUNT: &str = r#"{
+      "roots": {
+        "bookmark_bar": { "type": "folder", "name": "Bookmarks bar", "children": [
+          { "type": "url", "name": "The book, again", "url": "https://doc.rust-lang.org/book/" },
+          { "type": "url", "name": "Only in the account", "url": "https://account.example/" }
+        ] },
+        "other": { "type": "folder", "name": "Other bookmarks", "children": [] }
+      },
+      "version": 1
+    }"#;
+
+    #[test]
+    fn the_account_file_is_merged_without_repeating_an_address() {
+        let root = tempfile::tempdir().unwrap();
+        let places = places(root.path());
+        let profile = places
+            .local
+            .clone()
+            .unwrap()
+            .join("Google/Chrome/User Data/Default");
+        write(&profile.join("Bookmarks"), CHROME.as_bytes());
+        write(&profile.join("AccountBookmarks"), ACCOUNT.as_bytes());
+        assert_eq!(parse_chromium(ACCOUNT.as_bytes()).unwrap().len(), 2);
+
+        let marks = Bookmarks::new(places);
+        marks.apply(&Choice {
+            on: true,
+            skip: Vec::new(),
+        });
+        marks.refresh();
+        let mut titles: Vec<String> = marks.list().iter().map(|h| h.mark.title.clone()).collect();
+        titles.sort();
+        assert_eq!(
+            titles,
+            ["Only in the account", "Rust Book", "Tracker", "example.com"]
         );
     }
 

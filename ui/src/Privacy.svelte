@@ -414,6 +414,7 @@
     on: boolean;
     browsers: { id: string; name: string; ticked: boolean }[];
     problem: string | null;
+    note: string | null;
   }
   let marks: Marks | null = $state(null);
   let marksMessage = $state("");
@@ -883,6 +884,7 @@
             {@render toggle(b.name, `Search the bookmarks kept by ${b.name}.`, b.ticked, (el) => setBookmarks(el, b.id))}
           {/each}
           {#if marks.browsers.length === 0}<p class="hint">No supported browser was found on this PC.</p>{/if}
+          {#if marks.note}<p class="hint" role="status">{marks.note}</p>{/if}
           {#if marks.problem}<p class="hint" role="status">{marks.problem}</p>{/if}
         {/if}
         {#if marksMessage}<p class="hint" role="alert">{marksMessage}</p>{/if}
