@@ -1239,6 +1239,29 @@ fn set_web_search(
     Ok(privacy_of(&services, &shared))
 }
 
+/// "Search browser bookmarks", the browsers found and what could not be read.
+#[tauri::command]
+async fn bookmarks_state(
+    services: State<'_, Services>,
+) -> Result<lookout_core::bookmarks::Report, String> {
+    Ok(services_of(&services)?.bookmarks_report())
+}
+
+/// Saves the switch and the unticked browsers; applied at once, without
+/// restarting search.
+#[tauri::command]
+async fn set_bookmarks(
+    on: bool,
+    skip: Vec<String>,
+    services: State<'_, Services>,
+) -> Result<lookout_core::bookmarks::Report, String> {
+    let choice = lookout_core::bookmarks::Choice { on, skip };
+    lock(&services.settings).set_bookmarks(choice.clone(), &services.paths.settings())?;
+    let lookout = services_of(&services)?;
+    lookout.set_bookmarks(&choice);
+    Ok(lookout.bookmarks_report())
+}
+
 // ---------------------------------------------------------------- disk usage
 // On demand only: nothing here runs until the user presses Scan, and closing
 // the view drops the scan (see lookout_core::diskusage).
@@ -2980,6 +3003,8 @@ pub fn run() {
             clear_notes,
             set_remember_searches,
             set_web_search,
+            bookmarks_state,
+            set_bookmarks,
             set_ignore_hotkey_in_fullscreen,
             setup_folders,
             setup_start,

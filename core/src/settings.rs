@@ -163,6 +163,8 @@ pub struct Settings {
     pub ui: Ui,
     /// The engine web searches open in; off until one is chosen.
     pub web_search: SearchEngine,
+    /// "Search browser bookmarks": off until turned on.
+    pub bookmarks: crate::bookmarks::Choice,
 }
 
 /// Identifies a monitor by name, size and place, so a saved position is only
@@ -256,6 +258,7 @@ impl Default for Settings {
             window_positions: std::collections::BTreeMap::new(),
             ui: Ui::default(),
             web_search: SearchEngine::Off,
+            bookmarks: Default::default(),
             ignore_hotkey_in_fullscreen: false,
         }
     }
@@ -276,6 +279,21 @@ impl Settings {
     pub fn set_web_search(&mut self, engine: SearchEngine, path: &Path) -> Result<(), String> {
         let mut next = self.clone();
         next.web_search = engine;
+        next.save(path)
+            .map_err(|e| format!("Could not save settings: {e}"))?;
+        *self = next;
+        Ok(())
+    }
+
+    /// Saves "Search browser bookmarks" and its ticks; on any error nothing
+    /// changes.
+    pub fn set_bookmarks(
+        &mut self,
+        choice: crate::bookmarks::Choice,
+        path: &Path,
+    ) -> Result<(), String> {
+        let mut next = self.clone();
+        next.bookmarks = choice;
         next.save(path)
             .map_err(|e| format!("Could not save settings: {e}"))?;
         *self = next;
@@ -902,6 +920,10 @@ mod tests {
                 ..Ui::default()
             },
             web_search: SearchEngine::Bing,
+            bookmarks: crate::bookmarks::Choice {
+                on: true,
+                skip: vec!["edge".into()],
+            },
             ignore_hotkey_in_fullscreen: true,
         };
         s.save(&path).unwrap();

@@ -134,6 +134,7 @@
     { name: "Screens", groups: ["Seen on screen"] },
     { name: "Clipboard", groups: ["Clipboard"] },
     { name: "By meaning", groups: ["By meaning"] },
+    { name: "Bookmarks", groups: ["Bookmarks"] },
   ] as const;
   let lane = $state(0);
   const items = $derived.by(() => {
@@ -394,6 +395,7 @@
     notes: "Notes",
     saved: "Pinned",
     windows: "Switch to",
+    bookmarks: "Bookmarks",
   };
   // Plugin results carry messages (a rename preview, an error): wrap, never cut off.
   const isPlugin = (i: Item) => !(i.source in GROUPS);
@@ -807,11 +809,14 @@
     }
     const keep = items[selected]?.id;
     const hadClips = all.some(isFromClipboard);
-    // One block per group, in the order each group first appears; similar-meaning matches go last.
-    const rest = u.items.filter((i) => i.source !== "semantic");
+    // One block per group, in the order each group first appears. Bookmarks that
+    // only partly match stay below the rest; similar-meaning matches go last.
+    const low = u.items.filter((i) => i.metadata?.low_rank);
+    const rest = u.items.filter((i) => i.source !== "semantic" && !i.metadata?.low_rank);
     const order = [...new Set(rest.map(groupOf))];
     let results = [
       ...order.flatMap((g) => rest.filter((i) => groupOf(i) === g)),
+      ...low,
       ...u.items.filter((i) => i.source === "semantic"),
     ];
     // With no folders yet, choosing them beats saving the words as a note.
@@ -926,7 +931,7 @@
   }
 
   function finish(done: Done) {
-    if (["open", "reveal", "open_folder"].includes(done.action_id) && !done.was_undo) {
+    if (["open", "reveal", "open_folder", "bookmark_open"].includes(done.action_id) && !done.was_undo) {
       cleared = true;
       hideBar(); // opened: get out of the way
       return;
@@ -1353,6 +1358,8 @@
   const BADGE_KINDS = ["calculator", "conversion", "port"];
   function iconKind(i: Item): Ico | null {
     const k = kindName(i.kind);
+    // The star.
+    if (k === "bookmark") return "pin";
     if (k.startsWith("timer")) return "timer";
     if (k === "date_answer") return "calendar";
     if (k === "time_answer") return "clock";
@@ -1508,6 +1515,7 @@
     copy_clip: "Copy",
     kill_port: "Stop…",
     open_url: "Open",
+    bookmark_open: "Open",
     choose_engine: "Open Settings",
     system_page: "Open",
     system_theme: "Switch",
@@ -2554,6 +2562,7 @@
                   <strong class="nm" class:code={isCode(cur)}>{mask(cur.title)}</strong>
                   {#if kindName(cur.kind) === "clipboard" && clipTime(cur)}<span class="sub">Copied {ageLabel(clipTime(cur), Math.floor(Date.now() / 1000))}</span>{/if}
                   {#if cur.subtitle}<span class="sub wrap">{mask(cur.subtitle)}</span>{/if}
+                  {#if kindName(cur.kind) === "bookmark"}<span class="sub wrap code address">{cur.uri}</span>{/if}
                   {#if cur.source === "action"}<span class="sub">Example: <span class="code">{cur.metadata?.example}</span></span>{/if}
                   <span class="sub">{groupOf(cur)}</span>
                 </div>
@@ -3273,6 +3282,11 @@
     white-space: normal;
     overflow: visible;
     overflow-wrap: anywhere;
+  }
+  /* A very long address scrolls instead of pushing the buttons away. */
+  .sub.wrap.address {
+    max-height: 9em;
+    overflow-y: auto;
   }
   .notetext {
     margin: 0;

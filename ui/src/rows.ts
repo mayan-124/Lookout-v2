@@ -73,6 +73,12 @@ export function rowKeys(i: RowItem, pinned = false): Keys {
     // A Store app has no file to point at.
     return ON_DISK.test(i.uri!) ? { openFolder: "open_folder", copy: copyPath, reveal: "reveal", ...pin } : pin;
   }
+  if (kind === "bookmark") {
+    return {
+      copy: { action: "bookmark_copy", label: "Copy address" },
+      pin: { action: "bookmark_pin", label: PIN.label },
+    };
+  }
   if (kind === "window") {
     return {
       window: [
@@ -120,8 +126,8 @@ export function shiftAction(keys: Keys, main: string | null): { action: string; 
 }
 
 const PASTES = ["paste_clip", "paste_plain", "note_paste"];
-const COPIES = ["copy_path", "copy_file", "copy_clip", "copy_pretty", "answer_copy", "note_copy"];
-const KEEPS = ["note_save", "saved_add"];
+const COPIES = ["copy_path", "copy_file", "copy_clip", "copy_pretty", "answer_copy", "note_copy", "bookmark_copy"];
+const KEEPS = ["note_save", "saved_add", "bookmark_pin"];
 /** A copy, a save or a pin: each is told in a small notice. */
 const copiesOrSaves = (verb: string) => COPIES.includes(verb) || KEEPS.includes(verb) || verb.startsWith("txt_");
 
@@ -195,11 +201,14 @@ export const changesList = (action: string) =>
   ].includes(verbOf(action));
 
 /** Actions that change the pinned list, so Home's lists are asked for again. */
-export const changesPins = (action: string) => ["saved_add", "saved_remove", "pin_up", "pin_down"].includes(action);
+export const changesPins = (action: string) =>
+  ["saved_add", "saved_remove", "pin_up", "pin_down", "bookmark_pin"].includes(action);
 
 /** Actions that say nothing when they work: what changed is on screen. */
 export const isQuiet = (action: string) =>
-  ["saved_add", "pin_up", "pin_down", "window_minimize", "window_close", "pin_clip", "unpin_clip"].includes(verbOf(action));
+  ["saved_add", "bookmark_pin", "pin_up", "pin_down", "window_minimize", "window_close", "pin_clip", "unpin_clip"].includes(
+    verbOf(action),
+  );
 
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 

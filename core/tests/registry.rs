@@ -119,7 +119,7 @@ fn every_example_is_understood() {
             "help" => assert_eq!(typed, "help"),
             "settings" | "appearance" | "privacy" | "setup" | "queryshortcut" | "fullscreen" => {}
             // Plain name searches.
-            "find" | "quickkey" => assert!(q.time.is_none()),
+            "find" | "quickkey" | "bookmarks" => assert!(q.time.is_none()),
             other => panic!("no check for {other}"),
         }
     }

@@ -24,6 +24,7 @@ use crate::actions::{
 };
 use crate::answers::{AnswerSource, CopyAnswer};
 use crate::apps;
+use crate::bookmarks::{BookmarkAction, BookmarkSource, Bookmarks, Verb};
 use crate::content::idle::IdleSource;
 use crate::content::ocr::Ocr;
 use crate::content::office::{OfficeText, PluginOffice};
@@ -247,6 +248,8 @@ pub struct Lookout {
     home_targets: Mutex<HashMap<String, Target>>,
     saved: Arc<crate::saved::SavedStore>,
     open_windows: Arc<dyn crate::winswitch::Windows>,
+    /// Browser bookmarks, in memory only; empty while the setting is off.
+    bookmarks: Arc<Bookmarks>,
     safe_mode: bool,
     /// Unix seconds when the last crawl of this run finished (0: none yet).
     last_crawl: Arc<AtomicU64>,
@@ -617,6 +620,10 @@ impl Lookout {
             .windows
             .clone()
             .unwrap_or_else(|| Arc::new(crate::winswitch::NoWindows));
+        // Reads nothing while the setting is off; reads on its own thread when on.
+        let bookmarks = Bookmarks::new(crate::bookmarks::Places::from_env());
+        bookmarks.apply(&opts.settings.bookmarks);
+        bookmarks.refresh_soon();
         // Nothing is read or written until a note is asked for.
         let notes = Arc::new(NoteStore::new(storage.db.clone()));
         let sources: Vec<Arc<dyn Source>> = vec![
@@ -638,6 +645,7 @@ impl Lookout {
             Arc::new(PortSource::new(system.clone())),
             Arc::new(crate::saved::SavedSource(saved.clone())),
             Arc::new(crate::winswitch::WindowSource(open_windows.clone())),
+            Arc::new(BookmarkSource(bookmarks.clone())),
             apps_source,
             files_source.clone(),
         ];
@@ -765,6 +773,16 @@ impl Lookout {
             }),
             Arc::new(OpenFolderAction(opts.launcher.clone())),
         ];
+        for verb in [
+            Verb::Open(opts.launcher.clone()),
+            Verb::Copy(Arc::new(WindowsClipboardWriter)),
+            Verb::Pin(saved.clone()),
+        ] {
+            action_list.push(Arc::new(BookmarkAction {
+                bookmarks: bookmarks.clone(),
+                verb,
+            }));
+        }
         let power: Arc<dyn PowerControl> = Arc::new(WindowsPower);
         action_list.extend(PowerAction::all(&power));
         let mut actions = ActionEngine::new(action_list, log, opts.gate);
@@ -793,9 +811,14 @@ impl Lookout {
             *map.lock().unwrap_or_else(PoisonError::into_inner) = known;
             inner(update);
         });
-        // Notes and window titles are never handed to the command line, and it
-        // opens no web pages.
-        let hidden = ["notes", crate::websearch::SOURCE, crate::winswitch::SOURCE];
+        // Notes, window titles and bookmarks are never handed to the command
+        // line, and it opens no web pages.
+        let hidden = [
+            "notes",
+            crate::websearch::SOURCE,
+            crate::winswitch::SOURCE,
+            crate::bookmarks::SOURCE,
+        ];
         let cli_sources = sources
             .iter()
             .filter(|s| !hidden.contains(&s.id()))
@@ -849,6 +872,7 @@ impl Lookout {
             home_targets: Mutex::default(),
             saved,
             open_windows,
+            bookmarks,
             safe_mode,
             last_crawl,
             notice: Mutex::new(notice),
@@ -1298,6 +1322,7 @@ impl Lookout {
         *write(&self.index) = crate::name_index::NameIndex::new();
         // Pictures dragged out of the clipboard history.
         crate::dragtemp::clear(&crate::dragtemp::dir());
+        self.set_bookmarks(&crate::bookmarks::Choice::default());
         if let Some(paths) = &self.storage.paths {
             paths.wipe()?;
             // What plugins stored (clipboard history) was encrypted with the key just deleted.
@@ -1307,6 +1332,24 @@ impl Lookout {
             }
         }
         Ok(())
+    }
+
+    /// Applies "Search browser bookmarks" at once: what is no longer wanted
+    /// leaves memory, including the rows still held for actions.
+    pub fn set_bookmarks(&self, choice: &crate::bookmarks::Choice) {
+        self.bookmarks.apply(choice);
+        if !choice.on {
+            self.targets
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .retain(|_, t| !matches!(&t.kind, Kind::Custom(n) if n == crate::bookmarks::KIND));
+        }
+    }
+
+    /// What Settings shows about bookmarks, after reading what has changed.
+    pub fn bookmarks_report(&self) -> crate::bookmarks::Report {
+        self.bookmarks.refresh();
+        self.bookmarks.report()
     }
 
     /// Gives back memory that is only a cache: for when the bar has been hidden a while.
@@ -1885,7 +1928,8 @@ fn target_of(item: &crate::item::Item) -> Option<Target> {
                 || name == crate::answers::KIND_CONVERSION
                 || name == crate::notes::KIND_NEW
                 || name == crate::notes::KIND_NOTE
-                || name == crate::winswitch::KIND =>
+                || name == crate::winswitch::KIND
+                || name == crate::bookmarks::KIND =>
         {
             Some(Target {
                 item_id: item.id.clone(),

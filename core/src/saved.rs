@@ -172,6 +172,17 @@ impl SavedStore {
         Ok(())
     }
 
+    /// Pins a web address (a bookmark's: its title is not kept).
+    pub(crate) fn pin_address(&self, url: &str) -> Result<(), DbError> {
+        self.add(&Saved {
+            path: url.to_owned(),
+            folder: false,
+            added: 0,
+            kind: Some(URL.into()),
+            title: None,
+        })
+    }
+
     /// Puts a removed entry back where it was in the list.
     fn restore(&self, s: &Saved) -> Result<(), DbError> {
         self.db.write(|c| {

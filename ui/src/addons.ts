@@ -47,6 +47,12 @@ export const IMAGES = {
   privacy: "The last 20, for 24 hours. Pictures are not checked for secrets.",
 };
 
+/** Not an add-on: a setting offered on the same step, never ticked for the user. */
+export const BOOKMARKS = {
+  name: "Search browser bookmarks",
+  privacy: "Reads your bookmark files on this PC. Nothing leaves it. History and passwords are never read.",
+};
+
 /** The add-on a Clipboard (section 2) or Capture (section 3) search needs. */
 export const sectionOffer = (section: number): Offer | undefined =>
   DAILY.find((o) => o.id === (section === 2 ? CLIPBOARD_ID : section === 3 ? SCREENSHOT_ID : ""));

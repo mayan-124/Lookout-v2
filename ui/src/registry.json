@@ -75,12 +75,26 @@
     "category": "Find",
     "icon": "Search",
     "mode": "simple",
-    "synonyms": ["pin", "pinned", "saved", "saved files", "saved folders", "favorites", "favourites", "bookmarks", "pinned folders"],
+    "synonyms": ["pin", "pinned", "saved", "saved files", "saved folders", "favorites", "favourites", "pinned folders"],
     "example": "fav ",
     "description": "Ctrl+D pins a result to Home; fav lists them",
     "run": "fill",
     "stem": "fav ",
     "tip": false
+  },
+  {
+    "id": "bookmarks",
+    "word": "quiet",
+    "name": "Browser bookmarks",
+    "category": "Find",
+    "icon": "Search",
+    "mode": "simple",
+    "synonyms": ["bookmarks", "browser bookmarks", "bookmark search", "chrome bookmarks", "edge bookmarks", "firefox bookmarks", "bookmraks"],
+    "example": "browser bookmarks",
+    "description": "Find bookmarks by title: turn on in Settings",
+    "run": "privacy",
+    "tip": false,
+    "covered": "bookmarks"
   },
   {
     "id": "op_ext",

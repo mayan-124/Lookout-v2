@@ -226,7 +226,14 @@ fn flush(state: &mut MergeState, sink: &Sink, live: &AtomicU64, max_results: usi
             })
         });
     }
-    items.truncate(max_results);
+    // Bookmarks rank low, but stay in the list: the Bookmarks filter shows them.
+    if items.len() > max_results {
+        let rest = items.split_off(max_results);
+        items.extend(
+            rest.into_iter()
+                .filter(|i| i.source == crate::bookmarks::SOURCE),
+        );
+    }
     if done && items.is_empty() {
         items.clone_from(&state.fallback);
     }

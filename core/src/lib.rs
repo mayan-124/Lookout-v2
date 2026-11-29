@@ -16,6 +16,7 @@ pub mod answers;
 pub mod apps;
 #[cfg(windows)]
 pub mod autostart;
+pub mod bookmarks;
 pub mod calc;
 pub mod cleanup;
 pub mod cli;

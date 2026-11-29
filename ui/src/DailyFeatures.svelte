@@ -3,7 +3,7 @@
   // `turnOn`; it allows the ticked add-ons only, with the permissions listed here.
   import { invoke } from "@tauri-apps/api/core";
   import { onMount } from "svelte";
-  import { CANNOT_TURN_ON, CLIPBOARD_ID, DAILY, IMAGES, startTicks } from "./addons";
+  import { BOOKMARKS, CANNOT_TURN_ON, CLIPBOARD_ID, DAILY, IMAGES, startTicks } from "./addons";
   import { plain as errorText } from "./errors";
 
   interface Addon {
@@ -12,6 +12,11 @@
     approved: boolean;
     permissions: string[];
     config: Record<string, number | string>;
+  }
+
+  interface Marks {
+    on: boolean;
+    browsers: { id: string; ticked: boolean }[];
   }
 
   let {
@@ -32,6 +37,9 @@
   let engine = $state("off");
   let savedEngine = $state("off");
   let loaded = $state(false);
+  let bookmarks = $state(false);
+  let bookmarksOn = $state(false);
+  let skipped: string[] = [];
   let open: Record<string, boolean> = $state({});
   let errors: Record<string, string> = $state({});
 
@@ -44,7 +52,7 @@
   // change that either way.
   const changesImages = $derived(images !== imagesOn && !!ticks[CLIPBOARD_ID] && !!addon(CLIPBOARD_ID));
   $effect(() => {
-    ready = loaded && (wanted.length > 0 || changesImages || engine !== savedEngine);
+    ready = loaded && (wanted.length > 0 || changesImages || engine !== savedEngine || (bookmarks && !bookmarksOn));
   });
 
   onMount(async () => {
@@ -61,6 +69,11 @@
       errors.list = errorText(e);
     }
     loaded = true;
+    const found = await invoke<Marks>("bookmarks_state").catch(() => null);
+    if (found) {
+      bookmarksOn = found.on;
+      skipped = found.browsers.filter((b) => !b.ticked).map((b) => b.id);
+    }
   });
 
   /** Turns on what is ticked, one at a time. True when nothing failed. */
@@ -96,6 +109,14 @@
         savedEngine = engine;
       } catch (e) {
         errors.web = errorText(e);
+      }
+    }
+    if (bookmarks && !bookmarksOn) {
+      try {
+        await invoke("set_bookmarks", { on: true, skip: skipped });
+        bookmarksOn = true;
+      } catch (e) {
+        errors.bookmarks = errorText(e);
       }
     }
     // A failed one shows as off, whatever else happened.
@@ -149,6 +170,21 @@
     </span>
   </label>
   {#if errors.images}<p class="note" role="alert">{errors.images}</p>{/if}
+</div>
+<div class="daily">
+  <label class="pick">
+    <input
+      type="checkbox"
+      checked={bookmarksOn || bookmarks}
+      disabled={busy || !loaded || bookmarksOn}
+      onchange={(e) => (bookmarks = e.currentTarget.checked)}
+    />
+    <span class="fl">
+      <span class="ft">{BOOKMARKS.name}{#if bookmarksOn} <span class="tag">On</span>{/if}</span>
+      <span class="hint">{BOOKMARKS.privacy}</span>
+    </span>
+  </label>
+  {#if errors.bookmarks}<p class="note" role="alert">{errors.bookmarks}</p>{/if}
 </div>
 <div class="daily">
   <label class="line">

@@ -66,12 +66,11 @@ pub fn for_action(action: &str, message: &str, undoable: bool, was_undo: bool) -
                 ms: FAILED_MS,
             });
         }
-        "copy_path" | "copy_file" | "copy_clip" | "copy_pretty" | "answer_copy" | "note_copy" => {
-            Some("Copied")
-        }
+        "copy_path" | "copy_file" | "copy_clip" | "copy_pretty" | "answer_copy" | "note_copy"
+        | "bookmark_copy" => Some("Copied"),
         v if v.starts_with("txt_") => Some("Copied"),
         "note_save" => Some("Saved"),
-        "saved_add" | "pin_clip" => Some("Pinned"),
+        "saved_add" | "pin_clip" | "bookmark_pin" => Some("Pinned"),
         _ => None,
     };
     if undoable {
